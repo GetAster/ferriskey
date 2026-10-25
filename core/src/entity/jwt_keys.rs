@@ -22,6 +22,8 @@ pub struct Model {
     pub rotated_at: Option<DateTime>,
     pub retire_at: Option<DateTime>,
     pub revoked_at: Option<DateTime>,
+    pub kty: String,
+    pub alg: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -35,6 +37,8 @@ pub enum Column {
     RotatedAt,
     RetireAt,
     RevokedAt,
+    Kty,
+    Alg,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -67,6 +71,8 @@ impl ColumnTrait for Column {
             Self::RotatedAt => ColumnType::DateTime.def().null(),
             Self::RetireAt => ColumnType::DateTime.def().null(),
             Self::RevokedAt => ColumnType::DateTime.def().null(),
+            Self::Kty => ColumnType::Text.def(),
+            Self::Alg => ColumnType::Text.def(),
         }
     }
 }

@@ -20,7 +20,7 @@ mod tests {
                 DatabaseConfig, FerriskeyConfig, PasswordHashingCost, entities::StartupConfig,
                 ports::CoreService,
             },
-            jwt::entities::JwtKeyPair,
+            jwt::entities::{JwtKeyPair, SigningAlgorithm},
         },
     };
     use jsonwebtoken::{Algorithm, EncodingKey, Header};
@@ -162,10 +162,12 @@ mod tests {
     }
 
     fn new_signer() -> Signer {
-        let (private, public) = JwtKeyPair::generate().expect("generate a key");
+        let (private, public) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate a key");
         let certificate =
             JwtKeyPair::self_signed_certificate(&private, "test").expect("certificate");
         let pair = JwtKeyPair::from_pem(
+            SigningAlgorithm::Rs256,
             &private,
             &public,
             &certificate,

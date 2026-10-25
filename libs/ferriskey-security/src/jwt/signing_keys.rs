@@ -133,13 +133,22 @@ impl RealmKeySet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jwt::entities::SigningAlgorithm;
 
     fn key_pair(id: Uuid) -> JwtKeyPair {
-        let (private_key, public_key) = JwtKeyPair::generate().expect("generate key");
+        let (private_key, public_key) =
+            JwtKeyPair::generate(SigningAlgorithm::Rs256).expect("generate key");
         let certificate =
             JwtKeyPair::self_signed_certificate(&private_key, "tenant").expect("certificate");
-        JwtKeyPair::from_pem(&private_key, &public_key, &certificate, Uuid::nil(), id)
-            .expect("key pair")
+        JwtKeyPair::from_pem(
+            SigningAlgorithm::Rs256,
+            &private_key,
+            &public_key,
+            &certificate,
+            Uuid::nil(),
+            id,
+        )
+        .expect("key pair")
     }
 
     fn at(seconds: i64) -> DateTime<Utc> {
