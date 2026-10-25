@@ -911,6 +911,16 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         line: 829,
     },
     AuthzRow {
+        service_fn: "set_realm_org_root",
+        policy_fn: "can_update_realm",
+        action: actions::REALM_UPDATE,
+        resource: EntityType::REALM,
+        permissions: &[Permissions::ManageRealm],
+        self_bypass: false,
+        file: "core/src/application/services.rs",
+        line: 869,
+    },
+    AuthzRow {
         service_fn: "authorized_scope",
         policy_fn: "can_update_realm",
         action: actions::REALM_UPDATE,
