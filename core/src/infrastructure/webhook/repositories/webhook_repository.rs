@@ -86,17 +86,37 @@ impl PostgresWebhookRepository {
         private_endpoints: PrivateEndpoints,
         cipher: SecretCipher,
     ) -> Self {
+        let (repository, _worker, _stop) = Self::new_managed(db, private_endpoints, cipher);
+        repository
+    }
+
+    /// As [`Self::with_cipher`], also handing back the delivery worker and its
+    /// stop signal, so that an embedding host can stop and join it on shutdown.
+    pub fn new_managed(
+        db: DatabaseConnection,
+        private_endpoints: PrivateEndpoints,
+        cipher: SecretCipher,
+    ) -> (
+        Self,
+        tokio::task::JoinHandle<()>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
         let deliveries = PostgresWebhookDeliveryRepository::new(db.clone());
         let security_events = PostgresSecurityEventRepository::new(db.clone());
-        let delivery_sender = delivery::spawn_dispatcher(deliveries.clone(), security_events);
+        let (delivery_sender, worker, stop) =
+            delivery::spawn_managed_dispatcher(deliveries.clone(), security_events);
 
-        Self {
-            db,
-            deliveries,
-            delivery_sender,
-            private_endpoints,
-            cipher,
-        }
+        (
+            Self {
+                db,
+                deliveries,
+                delivery_sender,
+                private_endpoints,
+                cipher,
+            },
+            worker,
+            stop,
+        )
     }
 
     fn seal_secret(&self, id: Uuid, secret: &str) -> Result<String, CoreError> {
