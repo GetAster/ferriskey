@@ -11,6 +11,7 @@ pub mod mappers;
 pub mod ports;
 pub mod pushed_authorization;
 pub mod scope;
+pub mod service_account;
 pub mod service_account_cache;
 pub mod services;
 pub mod token_exchange;
