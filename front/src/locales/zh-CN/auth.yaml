@@ -352,3 +352,8 @@ document_title:
   device_verified: 设备已验证
   consent: 授权访问
   account_chooser: 选择账户
+step_up:
+  title: 使用通行密钥确认
+  description: 此应用要求近期使用通行密钥登录。
+  authenticate: 使用通行密钥
+  expired_hint: 如果此次登录已过期，请返回应用并重新开始。

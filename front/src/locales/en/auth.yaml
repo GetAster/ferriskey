@@ -322,3 +322,8 @@ document_title:
   device_verified: Device verified
   consent: Authorize access
   account_chooser: Choose an account
+step_up:
+  title: Confirm with your passkey
+  description: This application requires a recent passkey sign-in.
+  authenticate: Use a passkey
+  expired_hint: If this sign-in has expired, return to the application and start again.
