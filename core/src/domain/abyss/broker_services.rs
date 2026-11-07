@@ -1445,7 +1445,12 @@ mod tests {
         ) -> Result<OAuthTokenResponse, CoreError> {
             panic!("unexpected code exchange")
         }
-        async fn fetch_userinfo(&self, _: &str, _: &str) -> Result<BrokeredUserInfo, CoreError> {
+        async fn fetch_userinfo(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<BrokeredUserInfo, CoreError> {
             panic!("unexpected userinfo fallback")
         }
         async fn fetch_jwks(&self, _: &str) -> Result<serde_json::Value, CoreError> {
@@ -1889,6 +1894,9 @@ mod tests {
             let found = found.clone();
             Box::pin(async move { Ok(Unscoped::new(found)) })
         });
+        sessions
+            .expect_record_verified_factor()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
         sessions.expect_update_code().never();
         sessions
             .expect_update_user_id()

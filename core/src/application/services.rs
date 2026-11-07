@@ -857,6 +857,14 @@ impl CoreService for ApplicationService {
 }
 
 impl ApplicationService {
+    pub async fn check_email_ip(
+        &self,
+        realm_name: &str,
+        ip: Option<std::net::IpAddr>,
+    ) -> Result<(), CoreError> {
+        self.trident_service.check_email_ip(realm_name, ip).await
+    }
+
     /// Sets the realm's organisation root public key. Needs the right to
     /// update the realm.
     pub async fn set_realm_org_root(
