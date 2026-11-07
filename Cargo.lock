@@ -2160,6 +2160,7 @@ name = "ferriskey-api-account"
 version = "0.11.0"
 dependencies = [
  "axum",
+ "axum-cookie",
  "chrono",
  "ferriskey-api-core",
  "ferriskey-core",
@@ -2237,6 +2238,7 @@ dependencies = [
  "ferriskey-core",
  "serde",
  "serde_json",
+ "tracing",
  "utoipa",
  "uuid",
  "validator",

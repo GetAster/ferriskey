@@ -336,6 +336,7 @@ impl TestApp {
     /// The same instance, with the realm helpers pointed at another realm.
     pub fn realm_view(&self, realm: &str, realm_id: Uuid) -> TestApp {
         TestApp {
+            service: self.service.clone(),
             router: Mutex::new(self.router.lock().expect("router mutex poisoned").clone()),
             realm: realm.to_string(),
             realm_id,
