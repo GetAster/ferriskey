@@ -7,6 +7,11 @@ use thiserror::Error;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+/// Aster: the `acr` value naming phishing-resistant authentication. Only a
+/// passkey reaches it; it is built in, so a realm cannot map it to a level
+/// that another factor would satisfy.
+pub const PHISHING_RESISTANT_ACR: &str = "phr";
+
 /// A way the user proved who they are during a login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +50,10 @@ impl AuthenticationFactor {
     /// WebAuthn always requires user verification here, so a key alone is
     /// already two factors.
     fn is_multi_factor_alone(self) -> bool {
+        self.is_phishing_resistant()
+    }
+
+    fn is_phishing_resistant(self) -> bool {
         matches!(self, Self::HardwareKey | Self::SyncedKey)
     }
 
@@ -117,7 +126,11 @@ impl LevelOfAssurance {
             .iter()
             .any(|used| used.factor.is_multi_factor_alone());
         let second = factors.iter().any(|used| used.factor.is_second_factor());
-        let first = factors.iter().any(|used| !used.factor.is_second_factor());
+        // Aster: an email link proves possession of the inbox, as an OTP proves
+        // possession of a device; the two never make a multi-factor login.
+        let first = factors.iter().any(|used| {
+            !used.factor.is_second_factor() && used.factor != AuthenticationFactor::MagicLink
+        });
 
         if alone || (second && first) {
             Some(Self::MultiFactor)
@@ -137,7 +150,7 @@ impl LevelOfAssurance {
     fn from_builtin_acr(value: &str) -> Option<Self> {
         match value {
             "1" => Some(Self::SingleFactor),
-            "2" => Some(Self::MultiFactor),
+            "2" | PHISHING_RESISTANT_ACR => Some(Self::MultiFactor),
             _ => None,
         }
     }
@@ -204,6 +217,7 @@ impl AcrLoaMap {
 
         builtins
             .into_iter()
+            .chain(std::iter::once(PHISHING_RESISTANT_ACR.to_string()))
             .chain(
                 self.0
                     .keys()
@@ -270,13 +284,22 @@ impl AcrRequest {
     }
 
     /// The level the most preferred value the realm knows asks for.
+    ///
+    /// Aster: `phr` names no level here. Only a passkey meets it, which the
+    /// server-observed proof evidence decides; another factor at level 2 must
+    /// not, and a session or login is not sent to step up to level 2 for it.
     pub fn required_level(&self, map: &AcrLoaMap) -> Option<LevelOfAssurance> {
-        self.0.iter().find_map(|acr| map.level_of(acr))
+        self.0
+            .iter()
+            .filter(|acr| acr.as_str() != PHISHING_RESISTANT_ACR)
+            .find_map(|acr| map.level_of(acr))
     }
 
-    /// Whether at least one value names a level the realm knows.
+    /// Whether at least one value names a level the realm knows (or `phr`).
     pub fn names_a_known_level(&self, map: &AcrLoaMap) -> bool {
-        self.required_level(map).is_some()
+        self.0
+            .iter()
+            .any(|acr| acr == PHISHING_RESISTANT_ACR || map.level_of(acr).is_some())
     }
 
     /// Whether a session at `achieved` answers this request.
@@ -289,9 +312,15 @@ impl AcrRequest {
 
     /// The `acr` to assert: the most preferred requested value the session
     /// reaches, else the built-in name of the level it reached.
-    fn acr_for(&self, map: &AcrLoaMap, achieved: LevelOfAssurance) -> String {
+    fn acr_for(
+        &self,
+        map: &AcrLoaMap,
+        achieved: LevelOfAssurance,
+        phishing_resistant: bool,
+    ) -> String {
         self.0
             .iter()
+            .filter(|acr| phishing_resistant || acr.as_str() != PHISHING_RESISTANT_ACR)
             .find(|acr| map.level_of(acr).is_some_and(|level| level <= achieved))
             .cloned()
             .unwrap_or_else(|| achieved.acr().to_string())
@@ -320,8 +349,12 @@ impl AuthenticationContext {
             amr.push("mfa");
         }
 
+        let phishing_resistant = factors
+            .iter()
+            .any(|used| used.factor.is_phishing_resistant());
+
         Some(Self {
-            acr: request.acr_for(map, level),
+            acr: request.acr_for(map, level, phishing_resistant),
             amr,
         })
     }
@@ -547,7 +580,10 @@ mod tests {
         let map: AcrLoaMap = serde_json::from_str(r#"{"gold": 2, "silver": 1}"#).unwrap();
         assert_eq!(map.level_of("gold"), Some(LevelOfAssurance::MultiFactor));
         assert_eq!(map.level_of("1"), Some(LevelOfAssurance::SingleFactor));
-        assert_eq!(map.supported_values(), vec!["1", "2", "gold", "silver"]);
+        assert_eq!(
+            map.supported_values(),
+            vec!["1", "2", "phr", "gold", "silver"]
+        );
 
         assert!(serde_json::from_str::<AcrLoaMap>(r#"{"platinum": 3}"#).is_err());
     }
@@ -577,5 +613,72 @@ mod tests {
             serde_json::from_value::<VerifiedFactor>(json).unwrap(),
             verified
         );
+    }
+
+    #[test]
+    fn phr_is_built_in_and_cannot_be_mapped() {
+        assert_eq!(
+            AcrLoaMap::default().level_of(PHISHING_RESISTANT_ACR),
+            Some(LevelOfAssurance::MultiFactor)
+        );
+        assert!(
+            AcrLoaMap::default()
+                .supported_values()
+                .contains(&PHISHING_RESISTANT_ACR.to_string())
+        );
+        assert_eq!(
+            AcrLoaMap::try_from(BTreeMap::from([(
+                PHISHING_RESISTANT_ACR.to_string(),
+                LevelOfAssurance::SingleFactor
+            )])),
+            Err(AcrLoaMapError::BuiltinAcr(
+                PHISHING_RESISTANT_ACR.to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn only_a_passkey_is_named_phr() {
+        let request = AcrRequest::parse(Some("phr"));
+        let otp = AuthenticationContext::resolve(
+            &used(&[AuthenticationFactor::Password, AuthenticationFactor::Otp]),
+            &AcrLoaMap::default(),
+            &request,
+        )
+        .unwrap();
+        let passkey = AuthenticationContext::resolve(
+            &used(&[AuthenticationFactor::SyncedKey]),
+            &AcrLoaMap::default(),
+            &request,
+        )
+        .unwrap();
+
+        assert_eq!(otp.acr, "2");
+        assert_eq!(passkey.acr, "phr");
+    }
+
+    #[test]
+    fn phr_is_known_but_asks_no_level_of_the_factors() {
+        let map = AcrLoaMap::default();
+        let phr = AcrRequest::parse(Some("phr"));
+
+        assert!(phr.names_a_known_level(&map));
+        assert_eq!(phr.required_level(&map), None);
+        assert_eq!(
+            AcrRequest::parse(Some("phr 2")).required_level(&map),
+            Some(LevelOfAssurance::MultiFactor)
+        );
+    }
+
+    #[test]
+    fn an_email_link_and_an_otp_stay_single_factor() {
+        let context = AuthenticationContext::resolve(
+            &used(&[AuthenticationFactor::MagicLink, AuthenticationFactor::Otp]),
+            &AcrLoaMap::default(),
+            &AcrRequest::default(),
+        )
+        .unwrap();
+
+        assert_eq!(context.acr, "1");
     }
 }

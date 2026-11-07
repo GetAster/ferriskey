@@ -1,3 +1,6 @@
+use ferriskey_domain::authentication::evidence::{
+    AuthenticationEvidence, AuthenticationProof, EmittedAuthentication,
+};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -395,6 +398,7 @@ pub(crate) async fn open_or_reauthenticate_session<S, E>(
     scope: &RealmScope,
     new_session: NewSession<'_>,
     factors: &[FactorUse],
+    auth_evidence: Option<AuthenticationEvidence>,
 ) -> Result<(UserSession, String), CoreError>
 where
     S: UserSessionRepository,
@@ -416,6 +420,7 @@ where
             session_lifetime_seconds,
             persistent,
             factors,
+            auth_evidence.clone(),
         )
         .await?
     {
@@ -431,6 +436,7 @@ where
         persistent,
         origin,
         factors,
+        auth_evidence,
     )
     .await
 }
@@ -449,6 +455,7 @@ async fn reauthenticate_session<S, E>(
     session_lifetime_seconds: i64,
     persistent: bool,
     factors: &[FactorUse],
+    auth_evidence: Option<AuthenticationEvidence>,
 ) -> Result<Option<(UserSession, String)>, CoreError>
 where
     S: UserSessionRepository,
@@ -473,7 +480,12 @@ where
     let now = Utc::now();
     let sso_token = generate_random_token();
     session.sso_token_hash = Some(sso_token_hash(&sso_token));
-    session.authenticated_at = now;
+    session.authenticated_at = auth_evidence
+        .as_ref()
+        .and_then(|e| e.authenticated_at)
+        .and_then(|at| DateTime::from_timestamp(at, 0))
+        .unwrap_or(now);
+    session.auth_evidence = auth_evidence;
     session.expires_at = now + session_duration;
     session.persistent = persistent;
     session.authentication_factors = factors.to_vec();
@@ -650,6 +662,7 @@ pub(crate) async fn open_user_session<S, E>(
     persistent: bool,
     origin: &SessionOrigin,
     factors: &[FactorUse],
+    auth_evidence: Option<AuthenticationEvidence>,
 ) -> Result<(UserSession, String), CoreError>
 where
     S: UserSessionRepository,
@@ -679,6 +692,11 @@ where
     session.sso_token_hash = Some(sso_token_hash(&sso_token));
     session.persistent = persistent;
     session.authentication_factors = factors.to_vec();
+    if let Some(at) = auth_evidence.as_ref().and_then(|e| e.authenticated_at) {
+        session.authenticated_at =
+            DateTime::from_timestamp(at, 0).ok_or(CoreError::InternalServerError)?;
+    }
+    session.auth_evidence = auth_evidence;
 
     sessions.create(&session).await.map_err(|e| {
         warn!(
@@ -2060,6 +2078,7 @@ where
             session_id: None,
             auth_time: None,
             authentication: None,
+            auth_evidence: None,
             resource: None,
         };
 
@@ -2344,6 +2363,7 @@ where
         session_lifetime_seconds: i64,
         persistent: bool,
         factors: &[FactorUse],
+        auth_evidence: Option<AuthenticationEvidence>,
     ) -> Result<(UserSession, String), CoreError> {
         open_user_session(
             self.user_session_repository.as_ref(),
@@ -2354,6 +2374,7 @@ where
             persistent,
             &SessionOrigin::default(),
             factors,
+            auth_evidence,
         )
         .await
     }
@@ -2425,17 +2446,35 @@ where
         // Bind the token pair to the SSO session so introspection and refresh can
         // check it is still alive. Absent for flows that establish no session.
         claims.sid = input.session_id;
+        for protected in ["amr", "acr", "aster_auth", "auth_time"] {
+            claims.additional_claims.remove(protected);
+        }
+        // Userinfo reads this signed snapshot, never the mutable SSO session.
+        if input
+            .scope
+            .as_deref()
+            .is_some_and(|scope| scope.split_whitespace().any(|s| s == "openid"))
+            && let Some(evidence) = &input.auth_evidence
+        {
+            claims.additional_claims.extend(evidence.claims());
+        }
 
-        if let Some(authentication) = &input.authentication {
-            claims.additional_claims.remove("amr");
-            claims.additional_claims.insert(
-                "acr".to_string(),
-                serde_json::Value::String(authentication.acr.clone()),
+        if input.authentication.is_some() || claims.additional_claims.contains_key("aster_auth") {
+            let emitted = EmittedAuthentication::of(
+                input.authentication.as_ref(),
+                input.auth_evidence.as_ref(),
             );
-            if !authentication.amr.is_empty() {
+            claims.additional_claims.remove("acr");
+            claims.additional_claims.remove("amr");
+            if let Some(acr) = emitted.acr {
                 claims
                     .additional_claims
-                    .insert("amr".to_string(), serde_json::json!(authentication.amr));
+                    .insert("acr".to_string(), serde_json::Value::String(acr));
+            }
+            if let Some(amr) = emitted.amr {
+                claims
+                    .additional_claims
+                    .insert("amr".to_string(), serde_json::json!(amr));
             }
         }
 
@@ -2459,18 +2498,23 @@ where
                     input.nonce.clone(),
                     input.id_token_lifetime,
                 );
-                id_claims.auth_time = input.auth_time;
-                if let Some(authentication) = &input.authentication {
-                    id_claims.additional_claims.remove("acr");
-                    id_claims.additional_claims.remove("amr");
-                    id_claims.acr = Some(authentication.acr.clone());
-                    id_claims.amr = (!authentication.amr.is_empty()).then(|| {
-                        authentication
-                            .amr
-                            .iter()
-                            .map(|amr| amr.to_string())
-                            .collect()
-                    });
+                for protected in ["amr", "acr", "aster_auth", "auth_time"] {
+                    id_claims.additional_claims.remove(protected);
+                }
+                id_claims.auth_time = match &input.auth_evidence {
+                    Some(e) => e.authenticated_at,
+                    None => input.auth_time,
+                };
+                let emitted = EmittedAuthentication::of(
+                    input.authentication.as_ref(),
+                    input.auth_evidence.as_ref(),
+                );
+                id_claims.acr = emitted.acr;
+                id_claims.amr = emitted.amr;
+                if let Some(aster_auth) = emitted.aster_auth {
+                    id_claims
+                        .additional_claims
+                        .insert("aster_auth".to_string(), aster_auth);
                 }
                 Some(
                     encode_token_with_key(&id_claims, id_claims.exp, &key)
@@ -2597,6 +2641,12 @@ where
                 async { tokio::try_join!(persist_access, persist_refresh) }
                     .instrument(info_span!("auth.create_jwt.persist"))
                     .await?;
+                if let Some(evidence) = input.auth_evidence.clone() {
+                    self.refresh_token_repository
+                        .set_authentication_evidence(plan.jti, evidence)
+                        .await
+                        .map_err(|_| CoreError::InternalServerError)?;
+                }
             }
         }
 
@@ -2644,6 +2694,7 @@ where
             session_id: None,
             auth_time: None,
             authentication: None,
+            auth_evidence: None,
             resource: None,
         };
 
@@ -3137,6 +3188,7 @@ where
                     lifetimes.refresh_token,
                     false,
                     &auth_session.factors_of(user.id),
+                    auth_session.auth_evidence.clone(),
                 )
                 .await?
                 .0
@@ -3158,6 +3210,8 @@ where
             );
             return Err(CoreError::InvalidAuthorizationCode);
         }
+        self.enforce_authentication_requirements(auth_session, user.id)
+            .await?;
 
         let (jwt, refresh_token, id_token) = self
             .create_jwt(
@@ -3186,6 +3240,7 @@ where
                         &realm_settings.acr_loa_map,
                         &auth_session.acr_request(),
                     ),
+                    auth_evidence: auth_session.auth_evidence.clone(),
                     resource,
                 },
             )
@@ -3367,6 +3422,7 @@ where
                     session_id: None,
                     auth_time: None,
                     authentication: None,
+                    auth_evidence: None,
                     resource,
                 },
                 id_token,
@@ -3754,6 +3810,7 @@ where
                 lifetimes.refresh_token,
                 false,
                 &[FactorUse::now(AuthenticationFactor::Password)],
+                Some(AuthenticationEvidence::new(AuthenticationProof::Password)),
             )
             .await?;
 
@@ -3786,6 +3843,7 @@ where
                     session_id: Some(user_session.id),
                     auth_time: Some(user_session.authenticated_at.timestamp()),
                     authentication,
+                    auth_evidence: user_session.auth_evidence.clone(),
                     resource,
                 },
             )
@@ -3994,8 +4052,12 @@ where
                     id_token_lifetime: lifetimes.id_token,
                     nonce: None,
                     session_id: consumed.session_id,
-                    auth_time: None,
+                    auth_time: consumed
+                        .auth_evidence
+                        .as_ref()
+                        .and_then(|e| e.authenticated_at),
                     authentication,
+                    auth_evidence: consumed.auth_evidence.clone(),
                     resource,
                 },
                 plan,
@@ -4152,8 +4214,12 @@ where
                             id_token_lifetime: lifetimes.id_token,
                             nonce: None,
                             session_id: claims.sid,
-                            auth_time: None,
+                            auth_time: stored
+                                .auth_evidence
+                                .as_ref()
+                                .and_then(|e| e.authenticated_at),
                             authentication,
+                            auth_evidence: stored.auth_evidence.clone(),
                             resource,
                         },
                         plan,
@@ -4238,7 +4304,13 @@ where
 
         // Kept on the authorization request: the session may only open after
         // an OTP challenge or a required action, several requests later.
+        let evidence = AuthenticationEvidence::new(AuthenticationProof::Password);
+        self.auth_session_repository
+            .record_authentication(auth_session.id, auth_result.user_id, evidence.clone())
+            .await?;
         let mut auth_session = auth_session;
+        auth_session.auth_evidence = Some(evidence);
+        auth_session.user_id = Some(auth_result.user_id);
         if auth_session.remember_me != params.remember_me {
             self.auth_session_repository
                 .set_remember_me(params.session_code, params.remember_me)
@@ -4673,6 +4745,60 @@ where
         .await
     }
 
+    async fn enforce_authentication_requirements(
+        &self,
+        auth_session: &AuthSession,
+        user_id: Uuid,
+    ) -> Result<(), CoreError> {
+        let Some(requirements) = &auth_session.auth_requirements else {
+            return Ok(());
+        };
+        if auth_session.expires_at <= Utc::now()
+            || auth_session.user_id.is_some_and(|id| id != user_id)
+        {
+            return Err(CoreError::InvalidSession);
+        }
+        if requirements.satisfied(auth_session.auth_evidence.as_ref(), Utc::now().timestamp()) {
+            return Ok(());
+        }
+        if let Some(values) = &requirements.essential_acr {
+            let credentials = self
+                .credential_repository
+                .get_credentials_by_user_id(user_id)
+                .await
+                .map_err(|_| CoreError::GetUserCredentialsError)?;
+            let passkey_enabled = self
+                .realm_repository
+                .get_realm_settings(auth_session.realm_id)
+                .await?
+                .is_some_and(|settings| settings.passkey_enabled);
+            if !passkey_enabled
+                || !values.iter().any(|v| v == "phr")
+                || !credentials
+                    .iter()
+                    .any(|c| c.credential_type == CredentialType::WebAuthnPublicKeyCredential)
+            {
+                let mut redirect = url::Url::parse(&auth_session.redirect_uri)
+                    .map_err(|_| CoreError::InvalidRedirectUri)?;
+                {
+                    let mut query = redirect.query_pairs_mut();
+                    query.append_pair("error", "unmet_authentication_requirements");
+                    if let Some(state) = &auth_session.state {
+                        query.append_pair("state", state);
+                    }
+                    if let Some(issuer) = &auth_session.issuer {
+                        query.append_pair("iss", issuer);
+                    }
+                }
+                return Err(CoreError::UnmetAuthenticationRequirementsDuringLogin {
+                    redirect_url: redirect.into(),
+                });
+            }
+            return Err(CoreError::PasskeyAuthenticationRequired);
+        }
+        Err(CoreError::ReauthenticationRequired)
+    }
+
     async fn finalize_authentication(
         &self,
         user_id: Uuid,
@@ -4682,6 +4808,8 @@ where
         scope: &RealmScope,
         client: &Client,
     ) -> Result<AuthenticateOutput, CoreError> {
+        self.enforce_authentication_requirements(&auth_session, user_id)
+            .await?;
         let authorization_code = generate_random_string();
         let Finalization {
             binding: sso_session,
@@ -4710,6 +4838,7 @@ where
                         origin: &origin,
                     },
                     &auth_session.factors_of(user_id),
+                    auth_session.auth_evidence.clone(),
                 )
                 .await?;
                 (session, Some(cookie))
@@ -5032,7 +5161,7 @@ where
         &self,
         resumed: ResumedSession,
         session_code: Uuid,
-        auth_session: AuthSession,
+        mut auth_session: AuthSession,
         scope: &RealmScope,
         client: &Client,
         webapp_base_url: &str,
@@ -5042,6 +5171,41 @@ where
             session,
             cookie,
         } = resumed;
+
+        // Aster: the session's proof must meet the transaction's requirements
+        // (essential phr, max_age), whichever way the session is resumed.
+        auth_session.auth_evidence = session.get().auth_evidence.clone();
+        self.enforce_authentication_requirements(&auth_session, user_id)
+            .await?;
+        if auth_session
+            .auth_requirements
+            .as_ref()
+            .is_some_and(|r| r.preferred_acr.iter().any(|v| v == "phr"))
+            && !auth_session
+                .auth_evidence
+                .as_ref()
+                .is_some_and(AuthenticationEvidence::phishing_resistant)
+            && self
+                .realm_repository
+                .get_realm_settings(scope.id())
+                .await?
+                .is_some_and(|settings| settings.passkey_enabled)
+            && self
+                .credential_repository
+                .get_credentials_by_user_id(user_id)
+                .await
+                .map_err(|_| CoreError::GetUserCredentialsError)?
+                .iter()
+                .any(|c| c.credential_type == CredentialType::WebAuthnPublicKeyCredential)
+        {
+            return Err(CoreError::PasskeyAuthenticationRequired);
+        }
+        if let Some(evidence) = auth_session.auth_evidence.clone() {
+            self.auth_session_repository
+                .record_authentication(auth_session.id, user_id, evidence)
+                .await?;
+            auth_session.user_id = Some(user_id);
+        }
 
         if let Some(output) = self
             .consent_gate(
@@ -5459,6 +5623,15 @@ where
     CM: ClientMetadataResolver,
     CAV: ClientAssertionVerifier,
 {
+    async fn check_authentication_requirements(
+        &self,
+        auth_session: &AuthSession,
+        user_id: Uuid,
+    ) -> Result<(), CoreError> {
+        self.enforce_authentication_requirements(auth_session, user_id)
+            .await
+    }
+
     async fn admit(&self, input: AdmitLoginInput) -> Result<LoginAdmission, CoreError> {
         let client = self
             .client_repository
@@ -5514,6 +5687,9 @@ where
                 });
             }
         }
+
+        self.enforce_authentication_requirements(&input.auth_session, user.id)
+            .await?;
 
         // Re-check the contact invariant even after a local step. A profile
         // change must not turn a previously admitted proof into normal access.
@@ -5710,9 +5886,11 @@ where
             acr_values: acr_request.to_param(),
             acr_essential: input.acr_essential,
         };
+        let mut new_session = AuthSession::new(params);
+        new_session.auth_requirements = input.auth_requirements;
         let session = self
             .auth_session_repository
-            .create(&AuthSession::new(params))
+            .create(&new_session)
             .await
             .map_err(|_| CoreError::SessionCreateError)?;
 
@@ -6231,7 +6409,12 @@ where
 
                 self.handle_user_credentials_authentication(params, auth_session, &origin)
                     .await
-                    .map_err(|_| CoreError::InvalidCredentials)
+                    .map_err(|error| match error {
+                        CoreError::PasskeyAuthenticationRequired
+                        | CoreError::ReauthenticationRequired
+                        | CoreError::UnmetAuthenticationRequirementsDuringLogin { .. } => error,
+                        _ => CoreError::InvalidCredentials,
+                    })
             }
         }
     }
@@ -6521,6 +6704,15 @@ where
         }
 
         let mut response = UserInfoResponse {
+            authentication_claims: input
+                .claims
+                .additional_claims
+                .iter()
+                .filter(|(key, _)| {
+                    matches!(key.as_str(), "amr" | "acr" | "aster_auth" | "auth_time")
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             sub: user.id.to_string(),
             ..Default::default()
         };
@@ -6989,6 +7181,7 @@ where
                 lifetimes.refresh_token,
                 false,
                 &[],
+                None,
             )
             .await?;
 
@@ -7021,6 +7214,7 @@ where
                         session_id: Some(user_session.id),
                         auth_time: Some(user_session.authenticated_at.timestamp()),
                         authentication: None,
+                        auth_evidence: None,
                         resource: None,
                     },
                 )
@@ -7377,6 +7571,8 @@ mod tests {
         authenticated: bool,
     ) -> AuthSession {
         AuthSession {
+            auth_evidence: None,
+            auth_requirements: None,
             id: Uuid::new_v4(),
             realm_id: RealmId::from(Uuid::new_v4()),
             client_id: Uuid::new_v4(),
@@ -8313,6 +8509,7 @@ mod tests {
 
     fn user_session(expires_at: chrono::DateTime<Utc>) -> UserSession {
         UserSession {
+            auth_evidence: None,
             id: Uuid::new_v4(),
             user_id: Uuid::new_v4(),
             realm_id: Uuid::new_v4(),
@@ -8977,6 +9174,7 @@ mod bound_session_tests {
 
     fn live_session(realm_id: Uuid) -> UserSession {
         UserSession {
+            auth_evidence: None,
             id: Uuid::new_v4(),
             user_id: Uuid::new_v4(),
             realm_id,
@@ -9130,6 +9328,7 @@ mod bound_session_tests {
                 origin: &SessionOrigin::default(),
             },
             &[],
+            None,
         )
         .await
         .expect("re-authentication succeeds");
@@ -9175,6 +9374,7 @@ mod bound_session_tests {
                 origin: &SessionOrigin::default(),
             },
             &[],
+            None,
         )
         .await
         .expect("a new session opens");
@@ -9213,6 +9413,7 @@ mod bound_session_tests {
                 origin: &SessionOrigin::default(),
             },
             &[],
+            None,
         )
         .await
         .expect("the login still completes into a new session");
@@ -9246,6 +9447,7 @@ mod bound_session_tests {
             false,
             &origin,
             &[],
+            None,
         )
         .await
         .expect("the session opens");
@@ -9276,6 +9478,7 @@ mod bound_session_tests {
             false,
             &SessionOrigin::default(),
             &[],
+            None,
         )
         .await;
 

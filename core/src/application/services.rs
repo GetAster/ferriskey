@@ -1199,6 +1199,7 @@ impl ApplicationService {
             acr_values: None,
             acr_essential: false,
             pushed: true,
+            auth_requirements: None,
         };
         self.auth_service
             .resolve_scopes_for_client(client.id, parameters.scope.clone())

@@ -27,6 +27,7 @@ pub struct GetOpenIdConfigurationResponse {
     pub userinfo_endpoint: String,
     pub jwks_uri: String,
     pub grant_types_supported: Vec<String>,
+    pub claims_supported: Vec<String>,
     pub response_types_supported: Vec<String>,
     pub subject_types_supported: Vec<String>,
     pub id_token_signing_alg_values_supported: Vec<String>,
@@ -99,6 +100,28 @@ pub async fn get_openid_configuration(
         userinfo_endpoint: format!("{issuer}/protocol/openid-connect/userinfo"),
         jwks_uri: format!("{issuer}/protocol/openid-connect/jwks.json"),
         grant_types_supported: supported_grant_types(),
+        claims_supported: [
+            "iss",
+            "sub",
+            "aud",
+            "exp",
+            "iat",
+            "auth_time",
+            "nonce",
+            "sid",
+            "amr",
+            "acr",
+            "aster_auth",
+            "name",
+            "given_name",
+            "family_name",
+            "preferred_username",
+            "email",
+            "email_verified",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
         response_types_supported: vec![
             "code".to_string(),
             "none".to_string(),

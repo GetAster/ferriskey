@@ -66,6 +66,7 @@ where
         remember_me: bool,
         reauth_session_id: Option<Uuid>,
         factors: Vec<FactorUse>,
+        auth_evidence: Option<ferriskey_domain::authentication::evidence::AuthenticationEvidence>,
     ) -> Result<OpenedSsoSession, CoreError> {
         let realm_settings = self
             .realm_repository
@@ -96,6 +97,7 @@ where
                 origin: &SessionOrigin::default(),
             },
             &factors,
+            auth_evidence,
         )
         .await?;
 

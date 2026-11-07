@@ -190,6 +190,10 @@ pub enum CoreError {
     /// demands (OIDC `max_age`).
     #[error("Re-authentication required")]
     ReauthenticationRequired,
+    #[error("A passkey authentication is required")]
+    PasskeyAuthenticationRequired,
+    #[error("The authentication requirements cannot be met")]
+    UnmetAuthenticationRequirementsDuringLogin { redirect_url: String },
 
     #[error("Device session not found")]
     DeviceSessionNotFound,
@@ -577,6 +581,10 @@ impl CoreError {
             CoreError::ReauthenticationRequired => "reauthentication_required",
             CoreError::DeviceSessionNotFound => "device_session_not_found",
             CoreError::AccountSelectionRequired => "account_selection_required",
+            CoreError::PasskeyAuthenticationRequired => "passkey_authentication_required",
+            CoreError::UnmetAuthenticationRequirementsDuringLogin { .. } => {
+                "unmet_authentication_requirements"
+            }
             CoreError::InvalidSession => "invalid_session",
             CoreError::SessionCreateError => "session_create_error",
             CoreError::SessionDeleteError => "session_delete_error",

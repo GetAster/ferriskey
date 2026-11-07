@@ -35,6 +35,7 @@ pub struct UserSession {
     pub device_session_id: Option<Uuid>,
     /// The factors that interactive authentication answered.
     pub authentication_factors: Vec<FactorUse>,
+    pub auth_evidence: Option<crate::authentication::evidence::AuthenticationEvidence>,
 }
 
 impl UserSession {
@@ -62,6 +63,7 @@ impl UserSession {
             authenticated_at: now,
             device_session_id: None,
             authentication_factors: Vec::new(),
+            auth_evidence: None,
         }
     }
 

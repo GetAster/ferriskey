@@ -90,6 +90,9 @@ impl From<crate::entity::user_sessions::Model> for UserSession {
                     error!(session_id = %model.id, error = %e, "Ignoring unreadable authentication factors");
                     Vec::new()
                 }),
+            auth_evidence: model
+                .auth_evidence
+                .and_then(|v| serde_json::from_value(v).ok()),
         }
     }
 }
@@ -121,6 +124,12 @@ impl UserSessionRepository for PostgresUserSessionRepository {
             authenticated_at: Set(session.authenticated_at.fixed_offset()),
             device_session_id: Set(session.device_session_id),
             authentication_factors: Set(factors_json(session)?),
+            auth_evidence: Set(session
+                .auth_evidence
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|_| SessionError::CreateError)?),
         };
 
         model.insert(&self.db).await.map_err(|e| {
@@ -316,6 +325,17 @@ impl UserSessionRepository for PostgresUserSessionRepository {
             .col_expr(
                 crate::entity::user_sessions::Column::AuthenticatedAt,
                 Expr::value(session.authenticated_at.fixed_offset()),
+            )
+            .col_expr(
+                crate::entity::user_sessions::Column::AuthEvidence,
+                Expr::value(
+                    session
+                        .auth_evidence
+                        .as_ref()
+                        .map(serde_json::to_value)
+                        .transpose()
+                        .map_err(|_| SessionError::UpdateError)?,
+                ),
             )
             .col_expr(
                 crate::entity::user_sessions::Column::ExpiresAt,
