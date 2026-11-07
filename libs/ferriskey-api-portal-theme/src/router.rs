@@ -15,7 +15,7 @@ use axum::{
     Router, middleware,
     routing::{get, post, put},
 };
-use ferriskey_api_core::{app_state::AppState, auth::auth};
+use ferriskey_api_core::{app_state::AppState, auth::auth_admin};
 use utoipa::OpenApi;
 
 #[derive(OpenApi)]
@@ -93,7 +93,7 @@ pub fn portal_theme_routes(state: AppState) -> Router<AppState> {
             ),
             put(update_theme_page),
         )
-        .layer(middleware::from_fn_with_state(state.clone(), auth));
+        .layer(middleware::from_fn_with_state(state.clone(), auth_admin));
 
     // The portal renderer calls both routes before sign-in.
     // `/portal/active` gives the theme to draw.
