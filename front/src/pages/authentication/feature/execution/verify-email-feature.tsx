@@ -9,7 +9,6 @@ import { toast } from 'sonner'
 import { apiErrorMessage } from '@/lib/api-error'
 import { AUTH_NAMESPACE } from '../../constants'
 import AuthShell from '../../components/auth-shell'
-import { storeVerifyEmailContext } from './verify-email-context'
 
 const RESEND_COOLDOWN_SECONDS = 60
 
@@ -17,18 +16,7 @@ export default function VerifyEmailFeature() {
   const { realm_name } = useParams<RouterParams>()
   const { t } = useTranslation(AUTH_NAMESPACE)
   const [cooldown, setCooldown] = useState(0)
-
   const { mutate: resendEmail, isPending } = useResendVerificationEmailMutation()
-
-  // Store auth context for use after email verification
-  useEffect(() => {
-    if (realm_name) {
-      storeVerifyEmailContext({
-        realm: realm_name,
-        clientId: 'security-admin-console', // TODO: get from URL params if needed
-      })
-    }
-  }, [realm_name])
 
   useEffect(() => {
     if (cooldown > 0) {
@@ -65,6 +53,7 @@ export default function VerifyEmailFeature() {
         </div>
 
         <p className='text-sm text-muted-foreground'>{t('verify_email.spam_hint')}</p>
+
 
         <div className='pt-4'>
           <Button variant='outline' onClick={handleResend} disabled={isPending || cooldown > 0}>
