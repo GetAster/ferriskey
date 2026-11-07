@@ -308,7 +308,7 @@ impl UserRepository for PostgresUserRepository {
             .await
             .map_err(|e| {
                 error!("error retrieving user by username: {:?}", e);
-                CoreError::NotFound
+                CoreError::InternalServerError
             })?;
 
         found
