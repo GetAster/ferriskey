@@ -6,15 +6,16 @@ yanked = "deny"
 ignore = [
     { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 is unmaintained, pulled at build time only by validator_derive and sea-bae; no maintained release of either drops it yet" },
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained, pulled by serde_yaml through kube-client 2.x and the operator crdgen binary; kube 4 moves to serde-saphyr" },
-    { id = "RUSTSEC-2026-0367", reason = "zip 3 is a build dependency of utoipa-swagger-ui, which only extracts the swagger-ui archive pinned by its own release; utoipa-swagger-ui 10 still resolves zip below 9" },
-    { id = "RUSTSEC-2026-0368", reason = "same zip 3 build dependency of utoipa-swagger-ui, never given an archive we do not control" },
-    { id = "RUSTSEC-2026-0369", reason = "same zip 3 build dependency of utoipa-swagger-ui, never given an archive we do not control" },
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 is pulled by p256 0.13 through elliptic-curve 0.13, a dev-dependency of ferriskey-core used to build test WebAuthn keys; p256 0.13 is the latest stable release" },
-    { id = "RUSTSEC-2026-0429", reason = "same zip 3 build dependency of utoipa-swagger-ui, never given an archive we do not control; the fix starts at zip 9, which needs utoipa-swagger-ui 10" },
+    # Swagger's zip parser runs only at build time. The vendored archive is
+    # protected by Cargo.lock's crate checksum; see docs/security-controls.md.
+    { id = "RUSTSEC-2026-0367", reason = "zip 3 is build-only via Swagger UI 9; vendored 0.1.2 archive has no privileged mode bits. Do not override SWAGGER_UI_DOWNLOAD_URL." },
+    { id = "RUSTSEC-2026-0368", reason = "Swagger uses its own extract_dist, not vulnerable ZipArchive::extract; vendored archive has no symlinks" },
+    { id = "RUSTSEC-2026-0369", reason = "Swagger uses its own extract_dist, not vulnerable ZipArchive::extract; vendored archive has no symlinks" },
+    { id = "RUSTSEC-2026-0429", reason = "Swagger uses its own extract_dist, not vulnerable ZipArchive::extract; zip is build-only with checksum-verified vendored input" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 is test-only via p256 0.13 used to construct WebAuthn test keys; not in the production graph. Moving tests to p256 0.14 is deferred." },
     { id = "RUSTSEC-2026-0545", reason = "same zip 3 build dependency of utoipa-swagger-ui, never given an archive we do not control" },
     { id = "RUSTSEC-2026-0548", reason = "same zip 3 build dependency of utoipa-swagger-ui, never given an archive we do not control" },
     { id = "RUSTSEC-2026-0600", reason = "the flaw is in the openssl-tls connector of kube-client; the operator builds kube 2 with its default rustls-tls connector and no openssl-tls, and the fix only exists from kube 4.2.1" },
-    { id = "RUSTSEC-2026-0441", reason = "pin-utils is unmaintained, pulled only by hyper 1.8 for its pin macros; a hyper minor upgrade stays out of a patch release" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no safe release; it is the workspace date type and also comes through cedar-policy-core, so moving to jiff or time is its own migration" },
     { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained, pulled only by cucumber as a dev-dependency of ferriskey-api" },
 ]
