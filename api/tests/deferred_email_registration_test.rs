@@ -42,13 +42,11 @@ async fn request_link() -> Proof {
         session_code: Some(session.to_string()),
         remember_me: false,
         user_agent: None,
+        client_address: None,
     };
     // The HTTP request itself is covered by passwordless_login_test. Call the
     // service here to test many authority cases without exhausting the IP budget.
-    app.service
-        .generate_magic_link(input())
-        .await
-        .unwrap();
+    app.service.generate_magic_link(input()).await.unwrap();
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE realm_id=$1 AND email=$2")
         .bind(app.realm_id)
         .bind(&email)
