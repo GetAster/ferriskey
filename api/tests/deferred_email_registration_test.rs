@@ -95,6 +95,9 @@ async fn redeem(proof: &Proof) -> bool {
     app()
         .service
         .verify_magic_link(VerifyMagicLinkInput {
+            browser_id: "test-browser".to_string(),
+            user_agent: None,
+            client_address: None,
             magic_token_id: proof.token,
             magic_token: proof.raw.clone(),
             webapp_base_url: "http://localhost:5555".into(),
