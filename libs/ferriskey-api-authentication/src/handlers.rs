@@ -8,6 +8,7 @@ pub mod get_certs;
 pub mod introspect;
 pub mod logout;
 pub mod openid_configuration;
+pub mod passkey_sign_in;
 pub mod registration;
 pub mod resend_verification_email;
 pub mod revoke;

@@ -388,3 +388,369 @@ mod account_passkey {
         });
     }
 }
+
+/// A client signing in with a passkey on its own web origin.
+mod passkey_sign_in {
+    use super::*;
+    use axum::http::Method;
+    use axum_test::TestServer;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use common::{CALLBACK, TestApp, query_param};
+    use ferriskey_api::application::http::server::{app_state::AppState, http_server::router};
+    use ferriskey_api_core::args::{Args, ServerArgs};
+    use ferriskey_core::domain::credential::entities::CredentialData;
+    use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+    use webauthn_rs::prelude::{
+        AttestationFormat, COSEAlgorithm, COSEEC2Key, COSEKey, COSEKeyType,
+        Credential as WebAuthnCredential, ECDSACurve, ParsedAttestation,
+    };
+
+    const DESKTOP: &str = "https://desktop.example";
+    const RP_ID: &str = "localhost";
+    const PHR: &str = r#"{"id_token":{"acr":{"essential":true,"value":"phr"}}}"#;
+
+    fn server_trusting(app: &TestApp, client_id: &str) -> TestServer {
+        let args = Args {
+            server: ServerArgs {
+                passkey_sign_in_clients: vec![format!("{}/{client_id}={DESKTOP}", app.realm)],
+                ..ServerArgs::default()
+            },
+            ..Args::default()
+        };
+        let state = AppState::new(Arc::new(args), app.service.clone());
+        TestServer::new(router(state).expect("build router")).expect("create test server")
+    }
+
+    /// A verified account holding one passkey whose private key the test keeps.
+    async fn account_with_passkey(app: &TestApp) -> (Uuid, Vec<u8>, SigningKey) {
+        let user = Uuid::new_v4();
+        let email = format!("portal-passkey-{user}@example.com");
+        sqlx::query("INSERT INTO users (id, realm_id, username, firstname, lastname, email, email_verified, enabled) VALUES ($1,$2,$3,'P','K',$3,true,true)")
+            .bind(user).bind(app.realm_id).bind(&email).execute(&app.pool).await.unwrap();
+        let key = SigningKey::from_slice(&[0x24; 32]).unwrap();
+        let point = key.verifying_key().to_encoded_point(false);
+        let cred_id = Uuid::new_v4().as_bytes().to_vec();
+        let credential = WebAuthnCredential {
+            cred_id: cred_id.clone().into(),
+            cred: COSEKey {
+                type_: COSEAlgorithm::ES256,
+                key: COSEKeyType::EC_EC2(COSEEC2Key {
+                    curve: ECDSACurve::SECP256R1,
+                    x: point.x().unwrap().to_vec().into(),
+                    y: point.y().unwrap().to_vec().into(),
+                }),
+            },
+            counter: 0,
+            transports: None,
+            user_verified: true,
+            backup_eligible: false,
+            backup_state: false,
+            registration_policy: Default::default(),
+            extensions: Default::default(),
+            attestation: ParsedAttestation::default(),
+            attestation_format: AttestationFormat::None,
+        };
+        let data = serde_json::to_value(CredentialData::WebAuthn {
+            credential: Box::new(credential),
+        })
+        .unwrap();
+        sqlx::query("INSERT INTO credentials (id, credential_type, user_id, secret_data, credential_data, webauthn_credential_id) VALUES ($1,'webauthn-public-key-credential',$2,'',$3::jsonb,$4)")
+            .bind(Uuid::new_v4()).bind(user).bind(data).bind(&cred_id)
+            .execute(&app.pool).await.unwrap();
+        (user, cred_id, key)
+    }
+
+    /// What the browser returns from `navigator.credentials.get` on `origin`.
+    fn assertion(
+        origin: &str,
+        challenge: &str,
+        cred_id: &[u8],
+        key: &SigningKey,
+        user: Uuid,
+    ) -> Value {
+        let client_data = json!({
+            "type": "webauthn.get",
+            "challenge": challenge,
+            "origin": origin,
+            "crossOrigin": false,
+        })
+        .to_string();
+        let mut authenticator_data = Sha256::digest(RP_ID.as_bytes()).to_vec();
+        authenticator_data.push(0x05); // user present, user verified
+        authenticator_data.extend_from_slice(&1u32.to_be_bytes());
+        let mut signed = authenticator_data.clone();
+        signed.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
+        let signature: Signature = key.sign(&signed);
+        json!({
+            "id": URL_SAFE_NO_PAD.encode(cred_id),
+            "rawId": URL_SAFE_NO_PAD.encode(cred_id),
+            "response": {
+                "authenticatorData": URL_SAFE_NO_PAD.encode(&authenticator_data),
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data.as_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes()),
+                "userHandle": URL_SAFE_NO_PAD.encode(user.as_bytes()),
+            },
+            "type": "public-key",
+        })
+    }
+
+    fn authorization_request(client_id: &str) -> Value {
+        json!({
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": CALLBACK,
+            "scope": "openid",
+            "state": "portal-state",
+            "nonce": "portal-nonce",
+            "claims": PHR,
+            "max_age": "300",
+            "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            "code_challenge_method": "S256",
+        })
+    }
+
+    async fn start(
+        server: &TestServer,
+        app: &TestApp,
+        origin: &str,
+        body: &Value,
+    ) -> axum_test::TestResponse {
+        server
+            .post(&app.path("/passkey-sign-in/start"))
+            .add_header("origin", origin)
+            .json(body)
+            .await
+    }
+
+    async fn finish(
+        server: &TestServer,
+        app: &TestApp,
+        origin: &str,
+        body: &Value,
+    ) -> axum_test::TestResponse {
+        server
+            .post(&app.path("/passkey-sign-in/finish"))
+            .add_header("origin", origin)
+            .json(body)
+            .await
+    }
+
+    fn allowed_origin(response: &axum_test::TestResponse) -> Option<String> {
+        response
+            .maybe_header("access-control-allow-origin")
+            .map(|v| v.to_str().unwrap().to_string())
+    }
+
+    fn token_payload(token: &str) -> Value {
+        serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(token.split('.').nth(1).unwrap())
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn a_trusted_origin_signs_its_client_in_with_a_passkey_and_nothing_else_widens() {
+        let _serial = serial();
+        let app = app();
+        rt().block_on(async {
+            sqlx::query("UPDATE realm_settings SET passkey_enabled=true WHERE realm_id=$1")
+                .bind(app.realm_id)
+                .execute(&app.pool)
+                .await
+                .unwrap();
+            let client = app.client(ClientSpec::confidential()).await;
+            let other = app.client(ClientSpec::public()).await;
+            let server = server_trusting(app, &client.client_id);
+            let (user, cred_id, key) = account_with_passkey(app).await;
+
+            // Browsers learn which origins may use this relying party's passkeys.
+            let well_known = server.get("/.well-known/webauthn").await;
+            assert_eq!(well_known.status_code(), 200);
+            assert_eq!(well_known.json::<Value>(), json!({"origins": [DESKTOP]}));
+
+            // Cross-origin access is opened on the two routes only, for that origin only.
+            for (path, origin, allowed) in [
+                (app.path("/passkey-sign-in/start"), DESKTOP, true),
+                (app.path("/passkey-sign-in/finish"), DESKTOP, true),
+                (
+                    app.path("/passkey-sign-in/start"),
+                    "https://other.example",
+                    false,
+                ),
+                (app.oidc("token"), DESKTOP, false),
+                (app.oidc("userinfo"), DESKTOP, false),
+                (
+                    app.path("/login-actions/passkey-authenticate"),
+                    DESKTOP,
+                    false,
+                ),
+            ] {
+                let preflight = server
+                    .method(Method::OPTIONS, &path)
+                    .add_header("origin", origin)
+                    .add_header("access-control-request-method", "POST")
+                    .add_header("access-control-request-headers", "content-type")
+                    .await;
+                assert_eq!(
+                    allowed_origin(&preflight).as_deref() == Some(origin),
+                    allowed,
+                    "{path} from {origin}"
+                );
+            }
+
+            // start accepts only the configured client, from its own origin.
+            let foreign_origin = start(
+                &server,
+                app,
+                "https://other.example",
+                &authorization_request(&client.client_id),
+            )
+            .await;
+            assert_eq!(
+                foreign_origin.status_code(),
+                403,
+                "{}",
+                foreign_origin.text()
+            );
+            let no_origin = server
+                .post(&app.path("/passkey-sign-in/start"))
+                .json(&authorization_request(&client.client_id))
+                .await;
+            assert_eq!(no_origin.status_code(), 403, "{}", no_origin.text());
+            let other_client = start(
+                &server,
+                app,
+                DESKTOP,
+                &authorization_request(&other.client_id),
+            )
+            .await;
+            assert_eq!(other_client.status_code(), 403, "{}", other_client.text());
+            let mut silent = authorization_request(&client.client_id);
+            silent["prompt"] = json!("none");
+            assert_eq!(
+                start(&server, app, DESKTOP, &silent).await.status_code(),
+                400
+            );
+
+            // An assertion made on any other origin is refused.
+            let started = start(
+                &server,
+                app,
+                DESKTOP,
+                &authorization_request(&client.client_id),
+            )
+            .await;
+            assert_eq!(started.status_code(), 200, "{}", started.text());
+            assert!(
+                started.maybe_header("set-cookie").is_none(),
+                "start sets no cookie"
+            );
+            let started = started.json::<Value>();
+            let public_key = &started["publicKey"];
+            assert_eq!(public_key["rpId"], RP_ID);
+            assert_eq!(public_key["userVerification"], "required");
+            assert!(
+                started["publicKey"]
+                    .get("mediation")
+                    .or(started.get("mediation"))
+                    .is_none(),
+                "a click shows the modal prompt"
+            );
+            let challenge = public_key["challenge"].as_str().unwrap();
+            let forged = finish(&server, app, DESKTOP, &json!({
+                "transaction": started["transaction"],
+                "credential": assertion("https://other.example", challenge, &cred_id, &key, user),
+            })).await;
+            assert!(forged.status_code().is_client_error(), "{}", forged.text());
+
+            // The trusted origin's assertion completes the sign-in.
+            let started = start(
+                &server,
+                app,
+                DESKTOP,
+                &authorization_request(&client.client_id),
+            )
+            .await
+            .json::<Value>();
+            let challenge = started["publicKey"]["challenge"].as_str().unwrap();
+            let body = json!({
+                "transaction": started["transaction"],
+                "credential": assertion(DESKTOP, challenge, &cred_id, &key, user),
+            });
+            let finished = finish(&server, app, DESKTOP, &body).await;
+            assert_eq!(finished.status_code(), 200, "{}", finished.text());
+            assert_eq!(allowed_origin(&finished).as_deref(), Some(DESKTOP));
+            assert!(
+                finished.maybe_header("set-cookie").is_none(),
+                "finish sets no cookie"
+            );
+            let finished = finished.json::<Value>();
+            assert_eq!(finished["next"], "redirect", "{finished}");
+            let url = finished["url"].as_str().unwrap();
+            assert!(url.starts_with(CALLBACK), "{url}");
+            assert_eq!(query_param(url, "state").as_deref(), Some("portal-state"));
+            let code = query_param(url, "code").expect("authorization code");
+
+            // The same assertion cannot be used twice.
+            let replay = finish(&server, app, DESKTOP, &body).await;
+            assert!(replay.status_code().is_client_error(), "{}", replay.text());
+
+            // The client redeems the code as from any other sign-in.
+            let token = server
+                .post(&app.oidc("token"))
+                .form(&[
+                    ("grant_type", "authorization_code"),
+                    ("client_id", client.client_id.as_str()),
+                    ("client_secret", client.secret.as_deref().unwrap()),
+                    ("code", code.as_str()),
+                    ("redirect_uri", CALLBACK),
+                    (
+                        "code_verifier",
+                        "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+                    ),
+                ])
+                .await;
+            assert_eq!(token.status_code(), 200, "{}", token.text());
+            let claims = token_payload(token.json::<Value>()["id_token"].as_str().unwrap());
+            assert_eq!(claims["sub"], user.to_string());
+            assert_eq!(claims["acr"], "phr");
+            assert_eq!(claims["aster_auth"]["uv"], true, "{claims}");
+            assert_eq!(claims["nonce"], "portal-nonce");
+            assert!(claims["auth_time"].as_i64().is_some());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn without_the_setting_the_routes_refuse_every_origin() {
+        let _serial = serial();
+        let app = app();
+        rt().block_on(async {
+            let client = app.client(ClientSpec::confidential()).await;
+            let server = app.server();
+            assert_eq!(
+                server.get("/.well-known/webauthn").await.json::<Value>(),
+                json!({"origins": []})
+            );
+            let started = start(
+                &server,
+                app,
+                DESKTOP,
+                &authorization_request(&client.client_id),
+            )
+            .await;
+            assert_eq!(started.status_code(), 403, "{}", started.text());
+            let preflight = server
+                .method(Method::OPTIONS, &app.path("/passkey-sign-in/start"))
+                .add_header("origin", DESKTOP)
+                .add_header("access-control-request-method", "POST")
+                .await;
+            assert!(allowed_origin(&preflight).is_none());
+        });
+    }
+}
