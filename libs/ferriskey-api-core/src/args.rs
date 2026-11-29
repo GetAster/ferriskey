@@ -432,6 +432,15 @@ pub struct ServerArgs {
     )]
     pub allowed_origins: Vec<String>,
     #[arg(
+        long = "passkey-sign-in-clients",
+        env = "PASSKEY_SIGN_IN_CLIENTS",
+        name = "PASSKEY_SIGN_IN_CLIENTS",
+        num_args = 0..,
+        value_delimiter = ',',
+        long_help = "Clients that run passkey sign-in on their own web origin, comma-separated, each as realm/client_id=https://origin. Only that origin may call the realm's passkey-sign-in/start and /finish routes from a browser, start accepts only that client's authorization requests from it, and the origins are published in /.well-known/webauthn so browsers let them use this server's passkeys. Empty by default: the routes then refuse every request."
+    )]
+    pub passkey_sign_in_clients: Vec<String>,
+    #[arg(
         short = 'H',
         long = "server-host",
         env = "SERVER_HOST",
@@ -488,6 +497,7 @@ impl Default for ServerArgs {
     fn default() -> Self {
         Self {
             allowed_origins: vec![],
+            passkey_sign_in_clients: vec![],
             host: "0.0.0.0".into(),
             port: 3333,
             root_path: String::new(),

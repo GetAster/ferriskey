@@ -28,6 +28,7 @@ use super::handlers::{
     introspect::{__path_introspect_token, introspect_token},
     logout::{__path_logout_get, __path_logout_post, logout_get, logout_post},
     openid_configuration::{__path_get_openid_configuration, get_openid_configuration},
+    passkey_sign_in,
     pushed_authorization::{
         __path_push_authorization_request, PUSHED_AUTHORIZATION_REQUEST_PATH,
         push_authorization_request,
@@ -211,6 +212,20 @@ pub fn authentication_routes(state: AppState, root_path: &str) -> Router<AppStat
         .route(
             &format!("{root_path}/.well-known/oauth-authorization-server/realms/{{realm_name}}"),
             get(get_authorization_server_metadata),
+        )
+        .route(
+            &format!("{root_path}/realms/{{realm_name}}/passkey-sign-in/start"),
+            post(passkey_sign_in::passkey_sign_in_start),
+        )
+        .route(
+            &format!("{root_path}/realms/{{realm_name}}/passkey-sign-in/finish"),
+            post(passkey_sign_in::passkey_sign_in_finish),
+        )
+        // Browsers fetch it from the relying party's own host, whatever the
+        // API's root path.
+        .route(
+            "/.well-known/webauthn",
+            get(passkey_sign_in::related_origins),
         )
         .merge(strict_metadata_route(root_path))
 }

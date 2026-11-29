@@ -84,6 +84,7 @@ pub async fn passkey_request_options(
             session_code,
             username: payload.username,
             rp_info,
+            related_origin: None,
         })
         .await
         .map_err(ApiError::from)?;

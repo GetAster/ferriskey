@@ -83,6 +83,11 @@ pub fn router_with_metrics(
         },
     );
 
+    ferriskey_api_core::passkey_sign_in::PasskeySignInClients::parse(
+        &state.args.server.passkey_sign_in_clients,
+    )
+    .map_err(|error| anyhow::anyhow!("Invalid PASSKEY_SIGN_IN_CLIENTS: {error}"))?;
+
     let resolver = Arc::new(
         CorsOriginResolver::new(
             Arc::new(state.service.clone()),
@@ -90,7 +95,8 @@ pub fn router_with_metrics(
             &state.args.server.allowed_origins,
             state.web_origin_cache.clone(),
         )
-        .map_err(|error| anyhow::anyhow!("Invalid origin in ALLOWED_ORIGINS: {error}"))?,
+        .map_err(|error| anyhow::anyhow!("Invalid origin in ALLOWED_ORIGINS: {error}"))?
+        .with_passkey_sign_in(state.passkey_sign_in.clone()),
     );
 
     debug!(

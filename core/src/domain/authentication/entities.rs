@@ -37,6 +37,13 @@ pub enum WebAuthnChallenge {
         authentication: PasskeyAuthentication,
     },
     DiscoverableAuthentication(DiscoverableAuthentication),
+    /// A discoverable ceremony run on another origin that the relying party
+    /// trusts for one client. Only this challenge accepts an assertion made
+    /// on that origin; every other challenge accepts this server's own.
+    DiscoverableAuthenticationForOrigin {
+        origin: String,
+        authentication: DiscoverableAuthentication,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

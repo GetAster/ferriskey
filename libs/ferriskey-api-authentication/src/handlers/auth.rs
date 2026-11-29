@@ -218,7 +218,10 @@ struct PushedReference {
 
 /// The `acr` request of an authorization request: `claims.id_token.acr` when
 /// it names values, `acr_values` otherwise. `None` when `claims` is not JSON.
-fn requested_acr(acr_values: Option<&str>, claims: Option<&str>) -> Option<(Option<String>, bool)> {
+pub(crate) fn requested_acr(
+    acr_values: Option<&str>,
+    claims: Option<&str>,
+) -> Option<(Option<String>, bool)> {
     let voluntary = (acr_values.map(str::to_string), false);
 
     let Some(claims) = claims else {

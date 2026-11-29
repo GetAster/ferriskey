@@ -22,6 +22,7 @@ pub trait TotpService: Send + Sync + Clone + 'static {
 }
 
 /// Required relying party information for the good use of Webauthn
+#[derive(Clone)]
 pub struct WebAuthnRpInfo {
     /// https://www.w3.org/TR/2021/REC-webauthn-2-20210408/#relying-party-identifier
     /// tldr; a hostname which determines the scope of origin for the public key.
@@ -103,6 +104,9 @@ pub struct PasskeyRequestOptionsInput {
     pub session_code: String,
     pub username: Option<String>,
     pub rp_info: WebAuthnRpInfo,
+    /// Issue a discoverable challenge that also accepts an assertion made on
+    /// this origin. `username` must then be `None`.
+    pub related_origin: Option<String>,
 }
 
 pub struct PasskeyAuthenticateInput {
@@ -121,6 +125,9 @@ pub struct PasskeyAuthenticateOutput {
     pub second_factor_verified: bool,
     pub login_url: String,
     pub sso_session: Option<OpenedSsoSession>,
+    /// The login finished and `login_url` hands the code to the client;
+    /// false when it leads to consent or `pending_actions` are due.
+    pub completed: bool,
 }
 
 pub struct ChallengeOtpInput {

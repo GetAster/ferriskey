@@ -6,6 +6,8 @@ use ferriskey_core::domain::client::entities::web_origin::{InvalidOrigin, Origin
 use ferriskey_core::domain::client::ports::WebOriginResolver;
 use tracing::warn;
 
+use crate::passkey_sign_in::{self, PasskeySignInClients};
+
 pub const WEB_ORIGIN_CACHE_TTL: Duration = Duration::from_secs(30);
 pub const MAX_CACHED_REALMS: usize = 10_000;
 pub const MAX_REALM_NAME_CHARS: usize = 255;
@@ -350,6 +352,7 @@ pub struct CorsOriginResolver<R> {
     root_path: String,
     static_origins: HashSet<Origin>,
     cache: Arc<RealmOriginCache>,
+    passkey_sign_in: Arc<PasskeySignInClients>,
 }
 
 impl<R: WebOriginResolver> CorsOriginResolver<R> {
@@ -369,7 +372,15 @@ impl<R: WebOriginResolver> CorsOriginResolver<R> {
             root_path,
             static_origins,
             cache,
+            passkey_sign_in: Arc::default(),
         })
+    }
+
+    /// Lets each configured passkey sign-in origin call its realm's two
+    /// passkey sign-in routes, and nothing else.
+    pub fn with_passkey_sign_in(mut self, clients: Arc<PasskeySignInClients>) -> Self {
+        self.passkey_sign_in = clients;
+        self
     }
 
     pub fn invalidate(&self, realm_name: &str) {
@@ -382,6 +393,12 @@ impl<R: WebOriginResolver> CorsOriginResolver<R> {
         };
 
         if self.static_origins.contains(&origin) {
+            return true;
+        }
+
+        if let Some(realm_name) = passkey_sign_in::realm_of_route(&self.root_path, path)
+            && self.passkey_sign_in.allows(realm_name, &origin)
+        {
             return true;
         }
 
@@ -600,6 +617,45 @@ mod resolver_tests {
                 .await
         );
         assert_eq!(store.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_passkey_sign_in_origin_reaches_only_its_realms_two_routes() {
+        let store = Arc::new(FakeStore::holding("aster", &[]));
+        let clients = PasskeySignInClients::parse(&[
+            "aster/portal-desktop-edge=https://desktop.example.com".to_string(),
+        ])
+        .expect("valid setting");
+        let resolver = resolver(store, &[]).with_passkey_sign_in(Arc::new(clients));
+        let origin = "https://desktop.example.com";
+
+        assert!(
+            resolver
+                .is_allowed("/realms/aster/passkey-sign-in/start", origin)
+                .await
+        );
+        assert!(
+            resolver
+                .is_allowed("/realms/aster/passkey-sign-in/finish", origin)
+                .await
+        );
+        for path in [
+            "/realms/aster/login-actions/passkey-authenticate",
+            "/realms/aster/protocol/openid-connect/token",
+            "/realms/aster/protocol/openid-connect/userinfo",
+            "/realms/master/passkey-sign-in/start",
+            "/config",
+        ] {
+            assert!(!resolver.is_allowed(path, origin).await, "{path}");
+        }
+        assert!(
+            !resolver
+                .is_allowed(
+                    "/realms/aster/passkey-sign-in/start",
+                    "https://other.example.com"
+                )
+                .await
+        );
     }
 
     #[tokio::test]
