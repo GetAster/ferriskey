@@ -234,21 +234,36 @@ fn decode_string(code: String, format: RecoveryCodeFormat) -> Result<MfaRecovery
 }
 
 pub(crate) fn build_webauthn_client(rp_info: WebAuthnRpInfo) -> Result<Webauthn, CoreError> {
+    build_webauthn_client_for(rp_info, None)
+}
+
+/// With `related_origin`, the client also accepts assertions made on that
+/// origin: a WebAuthn related origin request, which the browser allows only
+/// when this server's `/.well-known/webauthn` lists the origin.
+fn build_webauthn_client_for(
+    rp_info: WebAuthnRpInfo,
+    related_origin: Option<&str>,
+) -> Result<Webauthn, CoreError> {
     let rp_url = Url::parse(&rp_info.allowed_origin).map_err(|e| {
         error!("Failed to parse server_host as URL: {e}");
         CoreError::InternalServerError
     })?;
 
-    WebauthnBuilder::new(&rp_info.rp_id, &rp_url)
-        .map_err(|e| {
-            error!("Failed to build Webauthn client: {e:?}");
+    let mut builder = WebauthnBuilder::new(&rp_info.rp_id, &rp_url).map_err(|e| {
+        error!("Failed to build Webauthn client: {e:?}");
+        CoreError::InternalServerError
+    })?;
+    if let Some(origin) = related_origin {
+        let origin = Url::parse(origin).map_err(|e| {
+            error!("Failed to parse the related origin as URL: {e}");
             CoreError::InternalServerError
-        })?
-        .build()
-        .map_err(|e| {
-            error!("Failed to build Webauthn client: {e:?}");
-            CoreError::InternalServerError
-        })
+        })?;
+        builder = builder.append_allowed_origin(&origin);
+    }
+    builder.build().map_err(|e| {
+        error!("Failed to build Webauthn client: {e:?}");
+        CoreError::InternalServerError
+    })
 }
 
 /// Ask the browser for a credential that can be used without typing a username.
@@ -1018,6 +1033,39 @@ where
             template_subject(&structure, &variables, fallback_subject),
             interpolate_variables(&html, &variables),
         ))
+    }
+
+    /// Finishes a discoverable ceremony: the assertion names its account by
+    /// user handle, and only that account's own passkey may have signed it.
+    async fn finish_discoverable_passkey(
+        &self,
+        webauthn: &Webauthn,
+        credential: &PublicKeyCredential,
+        authentication: DiscoverableAuthentication,
+        scope: &RealmScope,
+    ) -> Result<(AuthenticationResult, Scoped<User>), CoreError> {
+        let user_handle = credential
+            .get_user_unique_id()
+            .ok_or(CoreError::WebAuthnUnknownCredential)?;
+
+        let (user, stored) = self
+            .resolve_webauthn_credential(credential.raw_id.as_ref(), user_handle, scope)
+            .await?;
+
+        let passkey = match stored.credential_data {
+            CredentialData::WebAuthn { credential } => Passkey::from(*credential),
+            _ => return Err(CoreError::InternalServerError),
+        };
+
+        let dk: DiscoverableKey = passkey.into();
+        let auth_result = webauthn
+            .finish_discoverable_authentication(credential, authentication, &[dk])
+            .map_err(|e| {
+                error!("Error during discoverable authentication: {e:?}");
+                passkey_assertion_error(e)
+            })?;
+
+        Ok((auth_result, user))
     }
 
     async fn resolve_webauthn_credential(
@@ -1808,6 +1856,11 @@ where
         let session_code =
             Uuid::parse_str(&input.session_code).map_err(|_| CoreError::SessionCreateError)?;
 
+        if input.related_origin.is_some() && input.username.is_some() {
+            error!("A related origin challenge must be discoverable");
+            return Err(CoreError::InternalServerError);
+        }
+
         let webauthn = build_webauthn_client(input.rp_info)?;
 
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
@@ -1877,11 +1930,15 @@ where
                 CoreError::InternalServerError
             })?;
 
+            let challenge = match input.related_origin {
+                Some(origin) => WebAuthnChallenge::DiscoverableAuthenticationForOrigin {
+                    origin,
+                    authentication: da,
+                },
+                None => WebAuthnChallenge::DiscoverableAuthentication(da),
+            };
             self.auth_session_repository
-                .save_webauthn_challenge(
-                    auth_session.id,
-                    WebAuthnChallenge::DiscoverableAuthentication(da),
-                )
+                .save_webauthn_challenge(auth_session.id, challenge)
                 .await
                 .map_err(|_| CoreError::InternalServerError)?;
 
@@ -1902,7 +1959,7 @@ where
             .await
             .map_err(|_| CoreError::InternalServerError)?;
 
-        let webauthn = build_webauthn_client(input.rp_info)?;
+        let webauthn = build_webauthn_client(input.rp_info.clone())?;
 
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
 
@@ -1987,33 +2044,17 @@ where
 
                 (auth_result, user)
             }
+            Some(WebAuthnChallenge::DiscoverableAuthenticationForOrigin {
+                origin,
+                authentication: da,
+            }) => {
+                let webauthn = build_webauthn_client_for(input.rp_info.clone(), Some(&origin))?;
+                self.finish_discoverable_passkey(&webauthn, &input.credential, da, &scope)
+                    .await?
+            }
             Some(WebAuthnChallenge::DiscoverableAuthentication(da)) => {
-                // Discoverable: resolve credential from the assertion response
-                let user_handle = input
-                    .credential
-                    .get_user_unique_id()
-                    .ok_or(CoreError::WebAuthnUnknownCredential)?;
-
-                let cred_id_bytes: &[u8] = input.credential.raw_id.as_ref();
-
-                let (user, credential) = self
-                    .resolve_webauthn_credential(cred_id_bytes, user_handle, &scope)
-                    .await?;
-
-                let passkey = match credential.credential_data {
-                    CredentialData::WebAuthn { credential } => Passkey::from(*credential),
-                    _ => return Err(CoreError::InternalServerError),
-                };
-
-                let dk: DiscoverableKey = passkey.into();
-                let auth_result = webauthn
-                    .finish_discoverable_authentication(&input.credential, da, &[dk])
-                    .map_err(|e| {
-                        error!("Error during discoverable authentication: {e:?}");
-                        passkey_assertion_error(e)
-                    })?;
-
-                (auth_result, user)
+                self.finish_discoverable_passkey(&webauthn, &input.credential, da, &scope)
+                    .await?
             }
             _ => return Err(CoreError::WebAuthnMissingChallenge),
         };
@@ -2062,13 +2103,15 @@ where
                 second_factor_verified: true,
                 login_url: String::new(),
                 sso_session: None,
+                completed: false,
             });
         }
 
-        let (login_url, sso_session) = self
+        let finish = self
             .complete_login(&auth_session, user.get().id, &scope, &input.webapp_base_url)
-            .await?
-            .into_parts();
+            .await?;
+        let completed = matches!(finish, LoginFinish::Completed { .. });
+        let (login_url, sso_session) = finish.into_parts();
 
         Ok(PasskeyAuthenticateOutput {
             pending_actions: vec![],
@@ -2077,6 +2120,7 @@ where
             second_factor_verified: true,
             login_url,
             sso_session,
+            completed,
         })
     }
 
@@ -7146,12 +7190,29 @@ mod tests {
         key: &SigningKey,
         claimed_user_handle: Uuid,
     ) -> PublicKeyCredential {
+        signed_passkey_assertion_on(
+            &passkey_rp_info().allowed_origin,
+            challenge,
+            credential_id,
+            key,
+            claimed_user_handle,
+        )
+    }
+
+    /// An assertion the browser made on `origin`, for this relying party.
+    fn signed_passkey_assertion_on(
+        origin: &str,
+        challenge: &[u8],
+        credential_id: &[u8],
+        key: &SigningKey,
+        claimed_user_handle: Uuid,
+    ) -> PublicKeyCredential {
         let rp_info = passkey_rp_info();
 
         let client_data = serde_json::json!({
             "type": "webauthn.get",
             "challenge": BASE64_URL_SAFE_NO_PAD.encode(challenge),
-            "origin": rp_info.allowed_origin,
+            "origin": origin,
             "crossOrigin": false,
         })
         .to_string();
@@ -7559,6 +7620,155 @@ mod tests {
         result
     }
 
+    const RELATED_ORIGIN: &str = "https://desktop.example";
+
+    /// A discoverable passkey login whose challenge was issued for
+    /// `challenge_origin` (`None`: this server's own) and whose assertion the
+    /// browser made on `assertion_origin`.
+    async fn discoverable_passkey_login(
+        challenge_origin: Option<&str>,
+        assertion_origin: &str,
+        code_expected: bool,
+    ) -> Result<PasskeyAuthenticateOutput, CoreError> {
+        let realm = create_test_realm_with_name("passkey-realm");
+        let owner = create_test_user_with_email(&realm, "owner@example.com");
+        let key = passkey_signing_key();
+        let credential_id = b"passkey-credential-id".to_vec();
+        let credential = webauthn_credential_for(&credential_id, &key);
+
+        let (request, da) = build_webauthn_client(passkey_rp_info())
+            .expect("the fixture rp info is valid")
+            .start_discoverable_authentication()
+            .expect("a discoverable challenge must be issued");
+        let challenge = match challenge_origin {
+            Some(origin) => WebAuthnChallenge::DiscoverableAuthenticationForOrigin {
+                origin: origin.to_string(),
+                authentication: da,
+            },
+            None => WebAuthnChallenge::DiscoverableAuthentication(da),
+        };
+        let session_code = Uuid::new_v4();
+        let session = AuthSession {
+            auth_evidence: None,
+            auth_requirements: None,
+            webauthn_challenge: Some(challenge),
+            ..auth_session_with_challenge_issued_at(&realm, session_code, Some(Utc::now()))
+        };
+        let assertion = signed_passkey_assertion_on(
+            assertion_origin,
+            request.public_key.challenge.as_slice(),
+            &credential_id,
+            &key,
+            owner.id,
+        );
+
+        let mut builder = TridentTestBuilder::new();
+        let realm_clone = realm.clone();
+        Arc::get_mut(&mut builder.realm_repo)
+            .unwrap()
+            .expect_get_by_name()
+            .returning(move |_| {
+                let r = realm_clone.clone();
+                Box::pin(async move { Ok(Some(r)) })
+            });
+        let session_clone = session.clone();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_get_by_session_code()
+            .returning(move |_| {
+                let s = session_clone.clone();
+                Box::pin(async move { Ok(Unscoped::new(s)) })
+            });
+        let mut stored_challenge = session.webauthn_challenge.clone();
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_take_webauthn_challenge()
+            .returning(move |_| {
+                let claimed = stored_challenge.take();
+                Box::pin(async move { Ok(claimed) })
+            });
+        let owner_id = owner.id;
+        let stored = stored_passkey_credential(owner_id, credential);
+        Arc::get_mut(&mut builder.credential_repo)
+            .unwrap()
+            .expect_get_webauthn_credential_by_credential_id_and_user()
+            .returning(move |_, _| {
+                let c = stored.clone();
+                Box::pin(async move { Ok(Some(c)) })
+            });
+        expect_pending_step_lookups(
+            &mut builder,
+            owner,
+            Vec::new(),
+            create_test_realm_setting(realm.id, false),
+        );
+        if code_expected {
+            expect_authorization_code(&mut builder, session.clone());
+        } else {
+            expect_no_authorization_code(&mut builder);
+        }
+
+        builder
+            .build()
+            .passkey_authenticate(PasskeyAuthenticateInput {
+                webapp_base_url: TEST_WEBAPP_URL.to_string(),
+                realm_name: realm.name.clone(),
+                session_code: session_code.to_string(),
+                rp_info: passkey_rp_info(),
+                credential: assertion,
+                remember_me: false,
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_challenge_issued_for_a_related_origin_accepts_an_assertion_made_there() {
+        let output = discoverable_passkey_login(Some(RELATED_ORIGIN), RELATED_ORIGIN, true)
+            .await
+            .expect("the challenge names the origin the assertion was made on");
+
+        assert!(output.completed);
+        assert!(
+            output
+                .login_url
+                .starts_with("https://app.example/callback?code="),
+            "{}",
+            output.login_url
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_challenge_refuses_an_assertion_made_on_a_related_origin() {
+        let result = discoverable_passkey_login(None, RELATED_ORIGIN, false).await;
+
+        assert!(
+            matches!(result, Err(CoreError::WebAuthnInvalidAssertion)),
+            "only a challenge issued for the related origin may accept it: {:?}",
+            result.as_ref().err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_related_origin_challenge_refuses_an_assertion_made_on_another_origin() {
+        let result =
+            discoverable_passkey_login(Some(RELATED_ORIGIN), "https://evil.example", false).await;
+
+        assert!(
+            matches!(result, Err(CoreError::WebAuthnInvalidAssertion)),
+            "{:?}",
+            result.as_ref().err()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_discoverable_challenge_still_accepts_this_servers_own_origin() {
+        let output = discoverable_passkey_login(None, &passkey_rp_info().allowed_origin, true)
+            .await
+            .expect("ordinary passkey sign-in is unchanged");
+
+        assert!(output.completed);
+    }
+
     #[tokio::test]
     async fn passkey_authenticate_issues_the_code_for_the_owner_of_the_signing_passkey() {
         let realm = create_test_realm_with_name("passkey-realm");
@@ -7652,6 +7862,7 @@ mod tests {
                     session_code: session_code.to_string(),
                     username: Some(caller.username.clone()),
                     rp_info: passkey_rp_info(),
+                    related_origin: None,
                 })
                 .await;
             match outcome {
@@ -7982,6 +8193,7 @@ mod tests {
                 session_code: session_code.to_string(),
                 username: Some(caller.username.clone()),
                 rp_info: passkey_rp_info(),
+                related_origin: None,
             })
             .await;
 
@@ -8043,6 +8255,7 @@ mod tests {
                 session_code: session_code.to_string(),
                 username: Some(caller.username),
                 rp_info: passkey_rp_info(),
+                related_origin: None,
             })
             .await
             .expect("an existing SSO session does not block a fresh passkey ceremony");
@@ -8076,6 +8289,7 @@ mod tests {
                 session_code: session_code.to_string(),
                 username: None,
                 rp_info: passkey_rp_info(),
+                related_origin: None,
             })
             .await;
 
