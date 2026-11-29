@@ -9,6 +9,7 @@ use crate::admission::Admission;
 use crate::args::Args;
 use crate::auth::AdminAdmission;
 use crate::cors::{RealmOriginCache, WEB_ORIGIN_CACHE_TTL};
+use crate::passkey_sign_in::PasskeySignInClients;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -18,11 +19,17 @@ pub struct AppState {
     pub web_origin_cache: Arc<RealmOriginCache>,
     pub client_auth_throttle: Arc<ClientAuthThrottle>,
     pub client_credentials_admission: Admission,
+    /// Parsed from `PASSKEY_SIGN_IN_CLIENTS`. The router refuses to build when
+    /// that setting is invalid, so the empty fallback here is never served.
+    pub passkey_sign_in: Arc<PasskeySignInClients>,
 }
 
 impl AppState {
     pub fn new(args: Arc<Args>, service: ApplicationService) -> Self {
         let client_credentials_admission = Admission::sized(args.server.token_max_in_flight);
+        let passkey_sign_in = Arc::new(
+            PasskeySignInClients::parse(&args.server.passkey_sign_in_clients).unwrap_or_default(),
+        );
         Self {
             args,
             admin_admission: None,
@@ -32,6 +39,7 @@ impl AppState {
                 CLIENT_AUTH_FAILURES_PER_MINUTE,
             )),
             client_credentials_admission,
+            passkey_sign_in,
         }
     }
 }

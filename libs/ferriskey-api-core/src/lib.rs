@@ -10,6 +10,7 @@ pub mod cors;
 pub mod decoded_token;
 pub mod error;
 pub mod login_step;
+pub mod passkey_sign_in;
 pub mod request_context;
 pub mod responses;
 pub mod sso_cookie;
