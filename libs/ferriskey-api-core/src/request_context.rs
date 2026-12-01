@@ -51,6 +51,28 @@ pub fn user_agent(headers: &HeaderMap) -> Option<String> {
     Some(raw[..cut].to_string())
 }
 
+/// Records the request's client address and browser for the audit log of
+/// everything served inside it (see `request_origin`).
+pub async fn record_request_origin(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| *addr);
+    let origin = ferriskey_core::domain::common::request_origin::RequestOrigin {
+        ip_address: client_ip(
+            request.headers(),
+            peer,
+            state.args.server.trust_forwarded_for,
+        ),
+        user_agent: user_agent(request.headers()),
+    };
+    ferriskey_core::domain::common::request_origin::scope(origin, next.run(request)).await
+}
+
 pub struct RequestContext {
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
