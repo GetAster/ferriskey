@@ -149,6 +149,7 @@ pub async fn verify_magic_link(
     let verified = state
         .service
         .verify_magic_link(VerifyMagicLinkInput {
+            realm_name: realm_name.clone(),
             magic_token_id: query.token_id,
             magic_token: query.magic_token,
             webapp_base_url: webapp_url,

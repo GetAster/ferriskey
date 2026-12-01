@@ -233,6 +233,10 @@ impl From<CoreError> for ApiError {
                         Self::Conflict(CoreError::ClientIdAlreadyExists(client_id).to_string().into())
                     }
             CoreError::EmailRateLimited { retry_after_seconds } => Self::EmailTooManyRequests { retry_after_seconds },
+            CoreError::DisposableEmailDomain => Self::BadRequest(ApiErrorBody::new(
+                "That address is from a throwaway email service. Use an email address you'll keep.",
+                "disposable_email_domain",
+            )),
             CoreError::ServiceUnavailable(msg) => Self::ServiceUnavailable(msg.into()),
             CoreError::RecoveryCodeGenError(msg) => Self::BadRequest(msg.into()),
             CoreError::RecoveryCodeBurnError(msg) => Self::BadRequest(msg.into()),

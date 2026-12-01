@@ -1266,6 +1266,7 @@ pub struct AuthServiceImpl<
     pub(crate) service_account_cache: Arc<ServiceAccountCache>,
     pub(crate) client_assertion_verifier: Arc<CAV>,
     pub(crate) refresh_token_format: RefreshTokenFormat,
+    pub(crate) email_domains: ferriskey_domain::common::email_domains::EmailDomainPolicy,
 }
 
 impl<
@@ -1441,12 +1442,22 @@ where
             service_account_cache,
             client_assertion_verifier,
             refresh_token_format: RefreshTokenFormat::default(),
+            email_domains: Default::default(),
         }
     }
 
     #[must_use]
     pub fn with_refresh_token_format(mut self, refresh_token_format: RefreshTokenFormat) -> Self {
         self.refresh_token_format = refresh_token_format;
+        self
+    }
+
+    #[must_use]
+    pub fn with_email_domains(
+        mut self,
+        email_domains: ferriskey_domain::common::email_domains::EmailDomainPolicy,
+    ) -> Self {
+        self.email_domains = email_domains;
         self
     }
 }
@@ -6606,6 +6617,25 @@ where
 
         if email.is_empty() {
             return Err(CoreError::InvalidRequest);
+        }
+        if let Some(domain) = self.email_domains.refused_domain(&email) {
+            self.security_event_repository
+                .store_event(
+                    SecurityEvent::without_actor(
+                        realm.id,
+                        SecurityEventType::LoginFailure,
+                        EventStatus::Failure,
+                    )
+                    .with_details(serde_json::json!({
+                        "reason": "disposable_email_domain",
+                        "domain": domain,
+                        "flow": "registration",
+                    })),
+                )
+                .await
+                .map_err(|err| warn!("Failed to record a refused email domain: {}", err))
+                .ok();
+            return Err(CoreError::DisposableEmailDomain);
         }
 
         let username = resolve_registration_username(input.username.as_deref(), &email);

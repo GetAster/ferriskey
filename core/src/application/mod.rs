@@ -519,6 +519,10 @@ pub async fn create_managed_service(
         Arc::clone(&aegis_cache),
     ));
     let compass_flow = Arc::new(PostgresCompassFlowRepository::new(postgres.get_db()));
+    let email_domains = ferriskey_domain::common::email_domains::EmailDomainPolicy::with_extra(
+        &std::env::var("BLOCKED_EMAIL_DOMAINS").unwrap_or_default(),
+    )
+    .map_err(|e| CoreError::Configuration(format!("BLOCKED_EMAIL_DOMAINS: {e}")))?;
     let compass_flow_step = Arc::new(PostgresCompassFlowStepRepository::new(postgres.get_db()));
     let smtp_config = Arc::new(PostgresSmtpConfigRepository::with_cipher(
         postgres.get_db(),
@@ -696,7 +700,8 @@ pub async fn create_managed_service(
         Arc::new(ServiceAccountCache::new(config_cache_ttl)),
         client_assertion_verifier.clone(),
     )
-    .with_refresh_token_format(config.refresh_token_format);
+    .with_refresh_token_format(config.refresh_token_format)
+    .with_email_domains(email_domains.clone());
     let login_admission = Arc::new(auth_service.clone());
     let session_resumption = Arc::new(
         crate::application::account_chooser::SessionResumptionAdapter::new(Arc::new(
@@ -916,7 +921,8 @@ pub async fn create_managed_service(
             login_admission.clone(),
             flow_recorder.clone(),
         )
-        .with_email_limits(email_limits),
+        .with_email_limits(email_limits)
+        .with_email_domains(email_domains.clone()),
         account_security_service:
             crate::domain::account_security::services::AccountSecurityServiceImpl::new(
                 credential.clone(),
@@ -1008,7 +1014,8 @@ pub async fn create_managed_service(
             oauth_client.clone(),
             login_admission.clone(),
             flow_recorder.clone(),
-        ),
+        )
+        .with_email_domains(email_domains.clone()),
         client_scope_service: ClientScopeServiceImpl::new(
             realm.clone(),
             client_scope.clone(),

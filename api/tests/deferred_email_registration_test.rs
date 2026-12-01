@@ -95,6 +95,7 @@ async fn redeem(proof: &Proof) -> bool {
     app()
         .service
         .verify_magic_link(VerifyMagicLinkInput {
+            realm_name: app().realm.clone(),
             browser_id: "test-browser".to_string(),
             user_agent: None,
             client_address: None,

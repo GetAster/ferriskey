@@ -143,7 +143,14 @@ impl TridentService for ApplicationService {
         &self,
         input: PasskeyAuthenticateInput,
     ) -> Result<PasskeyAuthenticateOutput, CoreError> {
-        self.trident_service.passkey_authenticate(input).await
+        let realm_name = input.realm_name.clone();
+        let result = self.trident_service.passkey_authenticate(input).await;
+        if let Err(error) = &result {
+            self.trident_service
+                .record_sign_in_failure(&realm_name, "passkey", error)
+                .await;
+        }
+        result
     }
 
     async fn decline_provider_link(
@@ -164,7 +171,14 @@ impl TridentService for ApplicationService {
         &self,
         input: VerifyMagicLinkInput,
     ) -> Result<VerifyMagicLinkOutput, CoreError> {
-        self.trident_service.verify_magic_link(input).await
+        let realm_name = input.realm_name.clone();
+        let result = self.trident_service.verify_magic_link(input).await;
+        if let Err(error) = &result {
+            self.trident_service
+                .record_sign_in_failure(&realm_name, "email_link", error)
+                .await;
+        }
+        result
     }
 
     async fn request_password_reset(

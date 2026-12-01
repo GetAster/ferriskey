@@ -275,6 +275,19 @@ fn listing_select(realm_id: Uuid, filter: &SecurityEventFilter) -> Select<securi
         })
 }
 
+/// Fills the client address and browser of the request being served into an
+/// event that names neither, before any PII setting is applied to them.
+fn with_request_origin(mut event: SecurityEvent) -> SecurityEvent {
+    if event.ip_address.is_none()
+        && event.user_agent.is_none()
+        && let Some(origin) = ferriskey_domain::common::request_origin::current()
+    {
+        event.ip_address = origin.ip_address;
+        event.user_agent = origin.user_agent;
+    }
+    event
+}
+
 impl SecurityEventRepository for PostgresSecurityEventRepository {
     /// Advances the realm's head row and inserts the event in one statement:
     /// the row lock serialises writers and Postgres computes
@@ -283,7 +296,7 @@ impl SecurityEventRepository for PostgresSecurityEventRepository {
     async fn store_event(&self, event: SecurityEvent) -> Result<(), CoreError> {
         let realm_id: Uuid = event.realm_id.into();
         let pii_cfg = self.pii_config(realm_id).await;
-        let event = apply_to_event(event, &pii_cfg);
+        let event = apply_to_event(with_request_origin(event), &pii_cfg);
         let preimage = canonical_preimage(&event).into_bytes();
 
         for _ in 0..CHAIN_ATTEMPTS {
@@ -322,7 +335,7 @@ impl SecurityEventRepository for PostgresSecurityEventRepository {
         let pii_cfg = self.pii_config(realm_id).await;
         let events: Vec<SecurityEvent> = events
             .into_iter()
-            .map(|event| apply_to_event(event, &pii_cfg))
+            .map(|event| apply_to_event(with_request_origin(event), &pii_cfg))
             .collect();
         let preimages: Vec<Vec<u8>> = events
             .iter()

@@ -177,6 +177,10 @@ pub fn router_with_metrics(
         } else {
             Router::new()
         })
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            ferriskey_api_core::request_context::record_request_origin,
+        ))
         .layer(trace_layer)
         .layer(cors)
         .layer(CookieLayer::default())

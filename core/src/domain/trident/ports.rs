@@ -217,6 +217,8 @@ pub struct MagicLinkInput {
 }
 
 pub struct VerifyMagicLinkInput {
+    /// The realm named in the request; a refused link is recorded there.
+    pub realm_name: String,
     pub magic_token_id: Uuid,
     pub magic_token: String,
     pub webapp_base_url: String,

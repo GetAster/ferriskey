@@ -76,6 +76,7 @@ where
     oauth_client: Arc<OC>,
     admission: Arc<ADM>,
     flow_recorder: FlowRecorder,
+    email_domains: ferriskey_domain::common::email_domains::EmailDomainPolicy,
 }
 
 fn evaluate_redirect_uri(allowed: &[String], redirect_uri: &str) -> Result<(), CoreError> {
@@ -130,7 +131,17 @@ where
             oauth_client,
             admission,
             flow_recorder,
+            email_domains: Default::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_email_domains(
+        mut self,
+        email_domains: ferriskey_domain::common::email_domains::EmailDomainPolicy,
+    ) -> Self {
+        self.email_domains = email_domains;
+        self
     }
 
     /// Generates a cryptographically secure random string
@@ -323,6 +334,15 @@ where
             .as_ref()
             .filter(|email| !email.trim().is_empty())
             .ok_or(CoreError::InvalidRequest)?;
+        // Only a new account is refused: an existing one was linked above.
+        if let Some(domain) = self
+            .email_domains
+            .refused_domain(&crate::domain::authentication::services::normalize_login_email(email))
+        {
+            warn!(%domain, "Refused a provider sign-up with a throwaway email domain");
+            log_branch("refused_email_domain");
+            return Err(CoreError::DisposableEmailDomain);
+        }
         if !(idp.get().trust_email && user_info.email_verified == Some(true)) {
             let intent = ProviderLinkIntent {
                 user_id: crate::domain::common::generate_uuid_v7(),
@@ -2233,6 +2253,80 @@ mod tests {
                         .contains("must-not-be-retained")
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_provider_identity_with_a_throwaway_address_gets_no_account() {
+        use crate::domain::{
+            client::ports::{MockClientRepository, MockRedirectUriRepository},
+            common::services::tests::create_test_realm_with_name,
+            realm::ports::MockRealmRepository,
+            user::ports::MockUserRepository,
+        };
+        use ferriskey_abyss::identity_provider::{
+            IdentityProviderCreationConfig,
+            broker::ports::{MockBrokerAuthSessionRepository, MockIdentityProviderLinkRepository},
+            ports::MockIdentityProviderRepository,
+        };
+        // Trusted and verified would create the account at once; otherwise
+        // it would become an email-proof intent. Neither may happen.
+        for (trust_email, email_verified) in [(true, Some(true)), (false, None)] {
+            let realm = create_test_realm_with_name("test");
+            let scope = RealmScope::from_realm(realm.clone());
+            let provider = Unscoped::new(IdentityProvider::new(IdentityProviderCreationConfig {
+                realm_id: realm.id,
+                alias: "github".into(),
+                provider_id: "oidc".into(),
+                enabled: true,
+                display_name: None,
+                first_broker_login_flow_alias: None,
+                post_broker_login_flow_alias: None,
+                store_token: false,
+                add_read_token_role_on_create: false,
+                trust_email,
+                link_only: false,
+                config: serde_json::from_value(serde_json::json!({})).unwrap(),
+            }))
+            .in_realm(&scope)
+            .unwrap();
+            let mut links = MockIdentityProviderLinkRepository::new();
+            links
+                .expect_get_by_provider_and_external_id()
+                .returning(|_, _| Box::pin(async { Ok(None) }));
+            links.expect_create().never();
+            let mut users = MockUserRepository::new();
+            users
+                .expect_get_by_email()
+                .returning(|_, _| Box::pin(async { Ok(None) }));
+            users.expect_create_user().never();
+            let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+            let service = BrokerServiceImpl::new(
+                Arc::new(MockRealmRepository::new()),
+                Arc::new(MockIdentityProviderRepository::new()),
+                Arc::new(MockBrokerAuthSessionRepository::new()),
+                Arc::new(links),
+                Arc::new(MockClientRepository::new()),
+                Arc::new(MockRedirectUriRepository::new()),
+                Arc::new(users),
+                Arc::new(MockAuthSessionRepository::new()),
+                Arc::new(NoOAuthRequests),
+                Arc::new(MockLoginAdmissionPort::new()),
+                FlowRecorder::new(sender),
+            );
+            let info = BrokeredUserInfo {
+                subject: "subject".into(),
+                email: Some("Someone@Mailinator.com".into()),
+                email_verified,
+                ..Default::default()
+            };
+            let result = service
+                .find_or_create_user(&scope, &provider, &info, None)
+                .await;
+            assert!(
+                matches!(result, Err(CoreError::DisposableEmailDomain)),
+                "trust_email={trust_email}: {result:?}"
+            );
         }
     }
 

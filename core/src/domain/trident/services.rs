@@ -1,5 +1,6 @@
 use base64::Engine as _;
 use ferriskey_domain::authentication::evidence::{AuthenticationEvidence, AuthenticationProof};
+use ferriskey_domain::common::email_domains::EmailDomainPolicy;
 use ferriskey_domain::common::email_limits::{EmailSendLimits, recipient_hash_hex};
 use sha2::Digest as _;
 use std::{
@@ -395,6 +396,9 @@ pub fn describe_browser(user_agent: Option<&str>) -> String {
     }
 }
 
+/// Refused sign-ins one client address can add to the audit log per minute.
+pub const SIGN_IN_FAILURE_RECORDS_PER_MINUTE: u32 = 30;
+
 #[derive(Clone, Debug)]
 pub struct TridentServiceImpl<
     CR,
@@ -453,6 +457,9 @@ pub struct TridentServiceImpl<
     pub(crate) realm_repository: Arc<RR>,
     pub(crate) email_port: Arc<ES>,
     pub(crate) email_limits: Arc<EmailSendLimits>,
+    pub(crate) email_domains: EmailDomainPolicy,
+    /// Bounds the audit rows one client address can make by failing.
+    pub(crate) failure_records: Arc<crate::domain::common::rate_limit::IpRateLimiter>,
     pub(crate) smtp_config_repository: Arc<SC>,
     pub(crate) password_reset_token_repository: Arc<PRT>,
     pub(crate) security_event_repository: Arc<SE>,
@@ -555,6 +562,12 @@ where
             realm_repository,
             email_port,
             email_limits: Arc::new(EmailSendLimits::default()),
+            email_domains: EmailDomainPolicy::default(),
+            failure_records: Arc::new(
+                crate::domain::common::rate_limit::IpRateLimiter::per_minute(
+                    SIGN_IN_FAILURE_RECORDS_PER_MINUTE,
+                ),
+            ),
             smtp_config_repository,
             password_reset_token_repository,
             security_event_repository,
@@ -575,6 +588,53 @@ where
     pub fn with_email_limits(mut self, limits: Arc<EmailSendLimits>) -> Self {
         self.email_limits = limits;
         self
+    }
+
+    pub fn with_email_domains(mut self, domains: EmailDomainPolicy) -> Self {
+        self.email_domains = domains;
+        self
+    }
+
+    /// Records a refused passkey or email-link sign-in in the audit log.
+    /// Past the per-address budget the failure is only logged, so a flood of
+    /// failures cannot turn into a flood of audit writes.
+    pub(crate) async fn record_sign_in_failure(
+        &self,
+        realm_name: &str,
+        method: &'static str,
+        error: &CoreError,
+    ) {
+        if matches!(error, CoreError::InternalServerError) {
+            return;
+        }
+        let ip = crate::domain::common::request_origin::current()
+            .and_then(|origin| origin.ip_address)
+            .and_then(|ip| ip.parse::<std::net::IpAddr>().ok());
+        if let Some(ip) = ip
+            && !self.failure_records.allow(ip)
+        {
+            warn!(%ip, method, reason = error.reason(), "Sign-in failure not recorded: this address is over its audit budget");
+            return;
+        }
+        let Ok(scope) = RealmScope::resolve(self.realm_repository.as_ref(), realm_name).await
+        else {
+            return;
+        };
+        let _ = self
+            .security_event_repository
+            .store_event(
+                SecurityEvent::without_actor(
+                    scope.id(),
+                    SecurityEventType::LoginFailure,
+                    EventStatus::Failure,
+                )
+                .with_details(serde_json::json!({
+                    "reason": error.reason(),
+                    "method": method,
+                })),
+            )
+            .await
+            .inspect_err(|e| warn!("Failed to record a sign-in failure: {e}"));
     }
 
     /// Check client-address attempts before any recipient lookup. Unknown addresses share a bucket.
@@ -2664,6 +2724,27 @@ where
         }
         let normalized_email =
             crate::domain::authentication::services::normalize_login_email(&input.email);
+        // Refused by domain alone, before any lookup or reservation, so the
+        // answer is the same whether or not the address has an account.
+        if let Some(domain) = self.email_domains.refused_domain(&normalized_email) {
+            let _ = self
+                .security_event_repository
+                .store_event(
+                    SecurityEvent::without_actor(
+                        realm.id,
+                        SecurityEventType::EmailNotSent,
+                        EventStatus::Failure,
+                    )
+                    .with_details(serde_json::json!({
+                        "reason": "disposable_email_domain",
+                        "domain": domain,
+                        "email_type": "magic_link",
+                    })),
+                )
+                .await
+                .inspect_err(|e| warn!("Failed to record a refused email domain: {e}"));
+            return Err(CoreError::DisposableEmailDomain);
+        }
         // Reserve for both known and unknown recipients before issuing any proof,
         // so throttling cannot disclose account existence.
         if let Err(limit) = self
@@ -6653,6 +6734,7 @@ mod tests {
         builder
             .build()
             .verify_magic_link(VerifyMagicLinkInput {
+                realm_name: "test".to_string(),
                 browser_id: "test-browser".to_string(),
                 user_agent: Some(
                     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Ladybird/1.0"
@@ -6722,6 +6804,7 @@ mod tests {
         let service = builder.build();
         let result = service
             .verify_magic_link(VerifyMagicLinkInput {
+                realm_name: "test".to_string(),
                 browser_id: "test-browser".to_string(),
                 user_agent: None,
                 client_address: None,
@@ -6762,6 +6845,7 @@ mod tests {
         let service = builder.build();
         let result = service
             .verify_magic_link(VerifyMagicLinkInput {
+                realm_name: "test".to_string(),
                 browser_id: "test-browser".to_string(),
                 user_agent: None,
                 client_address: None,
@@ -6807,6 +6891,7 @@ mod tests {
         let service = builder.build();
         let result = service
             .verify_magic_link(VerifyMagicLinkInput {
+                realm_name: "test".to_string(),
                 browser_id: "test-browser".to_string(),
                 user_agent: None,
                 client_address: None,
@@ -6861,6 +6946,7 @@ mod tests {
         let service = builder.build();
         let result = service
             .verify_magic_link(VerifyMagicLinkInput {
+                realm_name: "test".to_string(),
                 browser_id: "test-browser".to_string(),
                 user_agent: None,
                 client_address: None,
@@ -8946,6 +9032,7 @@ mod tests {
             .build();
         let output = service
             .verify_magic_link(VerifyMagicLinkInput {
+                realm_name: "test".to_string(),
                 browser_id: "test-browser".to_string(),
                 user_agent: None,
                 client_address: None,
@@ -9023,6 +9110,7 @@ mod tests {
             let service = builder.build();
             let result = service
                 .verify_magic_link(VerifyMagicLinkInput {
+                    realm_name: "test".to_string(),
                     browser_id: "test-browser".to_string(),
                     user_agent: None,
                     client_address: None,
