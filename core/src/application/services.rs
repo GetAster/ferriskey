@@ -1200,6 +1200,10 @@ impl ApplicationService {
             acr_essential: false,
             pushed: true,
             auth_requirements: None,
+            // Validated again at `/auth`, where a certificate-bound client is
+            // refused: a pushed request carries no `cnf_x5t_s256`.
+            certificate_thumbprint: None,
+            certificate_bound: false,
         };
         self.auth_service
             .resolve_scopes_for_client(client.id, parameters.scope.clone())

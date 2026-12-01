@@ -88,6 +88,7 @@ impl TryFrom<crate::entity::auth_sessions::Model> for AuthSession {
                 error!(auth_session_id = %model.id, error = %e, "Ignoring unreadable verified factors");
                 Vec::new()
             }),
+            certificate_thumbprint: model.certificate_thumbprint,
         })
     }
 }
@@ -158,6 +159,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
                     AuthenticationError::InternalServerError
                 },
             )?),
+            certificate_thumbprint: Set(session.certificate_thumbprint.clone()),
         };
 
         let t = model

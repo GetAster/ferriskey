@@ -45,6 +45,7 @@ pub struct Model {
     pub verified_factors: Json,
     pub acr_values: Option<String>,
     pub acr_essential: bool,
+    pub certificate_thumbprint: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -81,6 +82,7 @@ pub enum Column {
     VerifiedFactors,
     AcrValues,
     AcrEssential,
+    CertificateThumbprint,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -143,6 +145,7 @@ impl ColumnTrait for Column {
             Self::VerifiedFactors => ColumnType::JsonBinary.def(),
             Self::AcrValues => ColumnType::Text.def().null(),
             Self::AcrEssential => ColumnType::Boolean.def(),
+            Self::CertificateThumbprint => ColumnType::Text.def().null(),
         }
     }
 }

@@ -307,6 +307,12 @@ pub struct AuthInput {
     /// The `acr` was requested as an essential claim: refuse the request
     /// when the realm knows none of the values.
     pub acr_essential: bool,
+    /// `cnf_x5t_s256`: the certificate thumbprint a certificate-bound
+    /// client's access token is bound to.
+    pub certificate_thumbprint: Option<String>,
+    /// The client is listed in CERTIFICATE_BOUND_CLIENTS: the request must
+    /// carry a resource and a thumbprint.
+    pub certificate_bound: bool,
 }
 
 pub struct ExchangeTokenInput {
@@ -329,6 +335,8 @@ pub struct ExchangeTokenInput {
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
     pub resource: Option<String>,
+    /// The client is listed in CERTIFICATE_BOUND_CLIENTS.
+    pub certificate_bound: bool,
 }
 
 pub struct AuthorizeRequestOutput {

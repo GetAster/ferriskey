@@ -10,6 +10,7 @@ use crate::args::Args;
 use crate::auth::AdminAdmission;
 use crate::cors::{RealmOriginCache, WEB_ORIGIN_CACHE_TTL};
 use crate::passkey_sign_in::PasskeySignInClients;
+use ferriskey_core::domain::authentication::certificate_binding::CertificateBoundClients;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -22,6 +23,9 @@ pub struct AppState {
     /// Parsed from `PASSKEY_SIGN_IN_CLIENTS`. The router refuses to build when
     /// that setting is invalid, so the empty fallback here is never served.
     pub passkey_sign_in: Arc<PasskeySignInClients>,
+    /// Parsed from `CERTIFICATE_BOUND_CLIENTS`; the router refuses to build
+    /// when that setting is invalid.
+    pub certificate_bound: CertificateBoundClients,
 }
 
 impl AppState {
@@ -30,6 +34,9 @@ impl AppState {
         let passkey_sign_in = Arc::new(
             PasskeySignInClients::parse(&args.server.passkey_sign_in_clients).unwrap_or_default(),
         );
+        let certificate_bound =
+            CertificateBoundClients::parse(&args.server.certificate_bound_clients.join(","))
+                .unwrap_or_default();
         Self {
             args,
             admin_admission: None,
@@ -40,6 +47,12 @@ impl AppState {
             )),
             client_credentials_admission,
             passkey_sign_in,
+            certificate_bound,
         }
+    }
+
+    /// Whether `client_id` of `realm` gets certificate-bound access tokens.
+    pub fn is_certificate_bound(&self, realm: &str, client_id: &str) -> bool {
+        self.certificate_bound.contains(realm, client_id)
     }
 }

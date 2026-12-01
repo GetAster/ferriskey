@@ -181,6 +181,12 @@ pub struct AuthRequest {
     /// `acr_values`, and `essential` refuses values the realm does not know.
     #[serde(default)]
     pub claims: Option<String>,
+    /// RFC 8705 `x5t#S256` for clients whose access tokens are bound to a
+    /// certificate: the base64url SHA-256 thumbprint of the certificate the
+    /// token will be presented with. Required from those clients, refused
+    /// from every other. A pushed request carries none.
+    #[serde(default)]
+    pub cnf_x5t_s256: Option<String>,
 }
 
 impl AuthRequest {
@@ -201,6 +207,7 @@ impl AuthRequest {
             login_hint: None,
             acr_values: pushed.acr_values,
             claims: pushed.claims,
+            cnf_x5t_s256: None,
         }
     }
 }
@@ -540,6 +547,8 @@ pub async fn auth_handler(
             pushed,
             acr_values,
             acr_essential,
+            certificate_thumbprint: params.cnf_x5t_s256.clone(),
+            certificate_bound: state.is_certificate_bound(&realm_name, &params.client_id),
         })
         .await
     {

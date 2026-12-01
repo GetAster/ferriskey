@@ -91,6 +91,10 @@ pub struct AuthSession {
     pub acr_essential: bool,
     /// The factors answered so far in this login.
     pub verified_factors: Vec<VerifiedFactor>,
+    /// The client certificate's SHA-256 thumbprint the access token is bound
+    /// to (`cnf.x5t#S256`), for clients listed in CERTIFICATE_BOUND_CLIENTS.
+    #[serde(default)]
+    pub certificate_thumbprint: Option<String>,
 }
 
 impl AuthSession {
@@ -185,6 +189,7 @@ impl AuthSession {
             acr_values: params.acr_values,
             acr_essential: params.acr_essential,
             verified_factors: Vec::new(),
+            certificate_thumbprint: None,
         }
     }
 }
