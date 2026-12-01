@@ -971,6 +971,7 @@ where
                 authorization_code.clone(),
                 user_id,
                 sso_session.session_id,
+                None,
             )
             .await
             .map_err(|e| {
@@ -6226,7 +6227,7 @@ mod tests {
             .unwrap()
             .expect_complete_login()
             .never()
-            .returning(|_, _, _, _| Box::pin(async { Err(AuthenticationError::NotFound) }));
+            .returning(|_, _, _, _, _| Box::pin(async { Err(AuthenticationError::NotFound) }));
         Arc::get_mut(&mut builder.sso_session)
             .unwrap()
             .expect_open_for_login()
@@ -6260,9 +6261,11 @@ mod tests {
         Arc::get_mut(&mut builder.auth_session_repo)
             .unwrap()
             .expect_complete_login()
-            .withf(move |auth, _, _, sso| *auth == auth_session_id && *sso == sso_session_id)
+            .withf(move |auth, _, _, sso, evidence| {
+                evidence.is_none() && *auth == auth_session_id && *sso == sso_session_id
+            })
             .times(1)
-            .returning(|_, _, _, _| Box::pin(async { Ok(()) }));
+            .returning(|_, _, _, _, _| Box::pin(async { Ok(()) }));
     }
 
     struct MagicLinkFixture {
