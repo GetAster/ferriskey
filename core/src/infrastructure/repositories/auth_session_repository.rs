@@ -197,8 +197,27 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         code: String,
         user_id: Uuid,
         user_session_id: Uuid,
+        evidence: Option<ferriskey_domain::authentication::evidence::AuthenticationEvidence>,
     ) -> Result<(), AuthenticationError> {
-        let result = crate::entity::auth_sessions::Entity::update_many()
+        let mut update = crate::entity::auth_sessions::Entity::update_many();
+        if let Some(evidence) = evidence {
+            let evidence = serde_json::to_value(evidence)
+                .map_err(|_| AuthenticationError::InternalServerError)?;
+            update = update
+                .col_expr(
+                    crate::entity::auth_sessions::Column::AuthEvidence,
+                    Expr::value(evidence),
+                )
+                .filter(
+                    sea_orm::Condition::any()
+                        .add(crate::entity::auth_sessions::Column::UserId.is_null())
+                        .add(crate::entity::auth_sessions::Column::UserId.eq(user_id)),
+                )
+                .filter(crate::entity::auth_sessions::Column::ExpiresAt.gt(Utc::now().naive_utc()))
+                .filter(crate::entity::auth_sessions::Column::Code.is_null())
+                .filter(crate::entity::auth_sessions::Column::Authenticated.eq(false));
+        }
+        let result = update
             .col_expr(
                 crate::entity::auth_sessions::Column::Code,
                 Expr::value(code),
@@ -875,9 +894,15 @@ mod tests {
             .await
             .expect("insert the SSO session the login opened");
 
-        repo.complete_login(created.id, "fresh-code".into(), user_id, user_session_id)
-            .await
-            .expect("complete_login");
+        repo.complete_login(
+            created.id,
+            "fresh-code".into(),
+            user_id,
+            user_session_id,
+            None,
+        )
+        .await
+        .expect("complete_login");
 
         let updated = repo
             .get_by_session_code(created.id)
@@ -901,6 +926,7 @@ mod tests {
                 "code".into(),
                 Uuid::new_v4(),
                 Uuid::new_v4(),
+                None,
             )
             .await;
 
@@ -1068,5 +1094,83 @@ mod tests {
             .unwrap()
             .across_realms();
         assert_eq!(stored.auth_evidence, Some(evidence));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL"]
+    async fn completing_with_evidence_writes_it_only_on_an_open_unissued_request_of_that_user() {
+        use ferriskey_domain::authentication::evidence::{
+            AuthenticationEvidence, AuthenticationProof,
+        };
+        let (repo, realm_id, client_id) = setup().await;
+        let user = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let sso = Uuid::new_v4();
+        for id in [user, other] {
+            repo.db.execute_unprepared(&format!("INSERT INTO users (id, realm_id, username, email_verified, enabled, created_at, updated_at) VALUES ('{id}', '{realm_id}', 'user-{id}', TRUE, TRUE, NOW(), NOW())")).await.unwrap();
+        }
+        repo.db.execute_unprepared(&format!("INSERT INTO user_sessions (id, user_id, realm_id, created_at, expires_at, persistent, authenticated_at) VALUES ('{sso}', '{user}', '{realm_id}', NOW(), NOW() + INTERVAL '1 hour', FALSE, NOW())")).await.unwrap();
+        let password = || Some(AuthenticationEvidence::new(AuthenticationProof::Password));
+        let read = |id| {
+            let repo = &repo;
+            async move { repo.get_by_session_code(id).await.unwrap().across_realms() }
+        };
+
+        // An open request: code, user, session and evidence in one write.
+        let open = repo
+            .create(&make_session(realm_id, client_id, false))
+            .await
+            .unwrap();
+        repo.complete_login(open.id, "code-1".into(), user, sso, password())
+            .await
+            .unwrap();
+        let stored = read(open.id).await;
+        assert_eq!(stored.code.as_deref(), Some("code-1"));
+        assert_eq!(stored.auth_evidence, password());
+        assert_eq!(stored.user_session_id, Some(sso));
+
+        // A request that already holds a code (another attempt won) is left alone.
+        let refused = repo
+            .complete_login(open.id, "code-2".into(), user, sso, password())
+            .await;
+        assert!(
+            matches!(refused, Err(AuthenticationError::NotFound)),
+            "{refused:?}"
+        );
+        assert_eq!(read(open.id).await.code.as_deref(), Some("code-1"));
+
+        // Another user's request, an expired one and an authenticated one refuse too.
+        let mut theirs = make_session(realm_id, client_id, false);
+        theirs.user_id = Some(other);
+        let theirs = repo.create(&theirs).await.unwrap();
+        let mut expired = make_session(realm_id, client_id, false);
+        expired.expires_at = Utc::now() - chrono::Duration::minutes(1);
+        let expired = repo.create(&expired).await.unwrap();
+        let authenticated = repo
+            .create(&make_session(realm_id, client_id, true))
+            .await
+            .unwrap();
+        for (name, id) in [
+            ("another user's", theirs.id),
+            ("expired", expired.id),
+            ("authenticated", authenticated.id),
+        ] {
+            let result = repo
+                .complete_login(id, "code-x".into(), user, sso, password())
+                .await;
+            assert!(
+                matches!(result, Err(AuthenticationError::NotFound)),
+                "{name}: {result:?}"
+            );
+            let stored = read(id).await;
+            assert_eq!(stored.code, None, "{name}");
+            assert_eq!(stored.auth_evidence, None, "{name}");
+        }
+
+        // Without evidence the write is unconditional, as every other path relies on.
+        repo.complete_login(authenticated.id, "code-3".into(), user, sso, None)
+            .await
+            .unwrap();
+        assert_eq!(read(authenticated.id).await.code.as_deref(), Some("code-3"));
     }
 }

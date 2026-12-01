@@ -787,6 +787,20 @@ pub fn second_factor_verified(claims: &JwtClaim) -> bool {
 /// Constant-time comparison of a configured client secret against the one
 /// presented on the token endpoint. `(None, None)` means "no secret configured
 /// and none presented", which is only ever reached for public clients.
+/// Whether an authorization request still takes proof of `user_id`: the
+/// conditions `complete_login` and `record_authentication` enforce in their
+/// update, checked first on the request as loaded.
+fn auth_session_accepts_evidence(
+    auth_session: &AuthSession,
+    user_id: Uuid,
+    now: DateTime<Utc>,
+) -> bool {
+    auth_session.expires_at > now
+        && auth_session.code.is_none()
+        && !auth_session.authenticated
+        && auth_session.user_id.is_none_or(|id| id == user_id)
+}
+
 pub fn normalize_login_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
@@ -3957,14 +3971,18 @@ where
             StepOutcome::success().with_duration(duration),
         );
 
-        // Kept on the authorization request: the session may only open after
-        // an OTP challenge or a required action, several requests later.
+        // The proof is written to the authorization request with the code
+        // when the login completes here, or first when it stops for an OTP
+        // challenge, a required action or consent (`determine_next_step`).
+        // Refuse now what that write would refuse, before opening anything.
+        if !auth_session_accepts_evidence(&auth_session, auth_result.user_id, Utc::now()) {
+            return Err(
+                ferriskey_domain::authentication::entities::AuthenticationError::NotFound.into(),
+            );
+        }
         let evidence = AuthenticationEvidence::new(AuthenticationProof::Password);
-        self.auth_session_repository
-            .record_authentication(auth_session.id, auth_result.user_id, evidence.clone())
-            .await?;
         let mut auth_session = auth_session;
-        auth_session.auth_evidence = Some(evidence);
+        auth_session.auth_evidence = Some(evidence.clone());
         auth_session.user_id = Some(auth_result.user_id);
         if auth_session.remember_me != params.remember_me {
             self.auth_session_repository
@@ -3981,6 +3999,7 @@ where
             auth_result,
             params.session_code,
             auth_session,
+            evidence,
             &params.realm,
             &params.webapp_base_url,
             &client,
@@ -3988,18 +4007,31 @@ where
         .await
     }
 
+    /// `evidence` is the proof this request established and has not written
+    /// yet: every early return records it first, because the login resumes
+    /// from the stored authorization request; completing here writes it with
+    /// the code.
+    #[allow(clippy::too_many_arguments)]
     async fn determine_next_step(
         &self,
         auth_result: AuthenticationResult,
         session_code: Uuid,
         auth_session: AuthSession,
+        evidence: AuthenticationEvidence,
         scope: &RealmScope,
         webapp_base_url: &str,
         client: &Client,
     ) -> Result<AuthenticateOutput, CoreError> {
         let flow_id = auth_session.compass_flow_id.map(FlowId);
+        let record = || async {
+            self.auth_session_repository
+                .record_authentication(session_code, auth_result.user_id, evidence.clone())
+                .await
+                .map_err(CoreError::from)
+        };
 
         if !auth_result.required_actions.is_empty() {
+            record().await?;
             return Ok(AuthenticateOutput::requires_actions(
                 auth_result.user_id,
                 auth_result.required_actions,
@@ -4012,6 +4044,7 @@ where
         if has_otp_credentials {
             // No step here: the challenge is only being handed to the user. Whether
             // they pass it is decided in `challenge_otp`, which records the outcome.
+            record().await?;
             let token = auth_result.token.ok_or(CoreError::InternalServerError)?;
             let email = self
                 .user_repository
@@ -4044,16 +4077,18 @@ where
             )
             .await?
         {
+            record().await?;
             return Ok(output);
         }
 
-        self.finalize_authentication(
+        self.finalize_authentication_recording(
             auth_result.user_id,
             session_code,
             auth_session,
             SsoSessionBinding::Open,
             scope,
             client,
+            Some(evidence.clone()),
         )
         .await
     }
@@ -4503,9 +4538,37 @@ where
         scope: &RealmScope,
         client: &Client,
     ) -> Result<AuthenticateOutput, CoreError> {
+        self.finalize_authentication_recording(
+            user_id,
+            session_code,
+            auth_session,
+            sso_session,
+            scope,
+            client,
+            None,
+        )
+        .await
+    }
+
+    /// `unrecorded` is proof this request established and has not written:
+    /// it is written with the code, under the same conditions, so a request
+    /// that lost a race (another one completed the login meanwhile) issues no
+    /// code, and the SSO session it opened for nothing is removed.
+    #[allow(clippy::too_many_arguments)]
+    async fn finalize_authentication_recording(
+        &self,
+        user_id: Uuid,
+        session_code: Uuid,
+        auth_session: AuthSession,
+        sso_session: SsoSessionBinding,
+        scope: &RealmScope,
+        client: &Client,
+        unrecorded: Option<AuthenticationEvidence>,
+    ) -> Result<AuthenticateOutput, CoreError> {
         self.enforce_authentication_requirements(&auth_session, user_id)
             .await?;
         let authorization_code = generate_random_string();
+        let opening = matches!(sso_session, SsoSessionBinding::Open);
 
         let (sso_session, sso_cookie) = match sso_session {
             SsoSessionBinding::Resume { session, cookie } => {
@@ -4533,25 +4596,41 @@ where
         };
 
         let sso_session_id = sso_session.id;
+        let opened_session = sso_session.clone();
         let sso_session_max_age_secs = sso_session.cookie_max_age();
+        // A session this request created, not one it re-authenticated.
+        let opened_here = opening && auth_session.reauth_session_id != Some(sso_session_id);
+        let guarded = unrecorded.is_some();
 
-        self.auth_session_repository
+        if let Err(e) = self
+            .auth_session_repository
             .complete_login(
                 session_code,
                 authorization_code.clone(),
                 user_id,
                 sso_session_id,
+                unrecorded,
             )
             .await
-            .map_err(|e| {
-                warn!(
-                    session_code = %session_code,
-                    sso_session_id = %sso_session_id,
-                    error = ?e,
-                    "failed to complete the login on the auth session"
-                );
-                CoreError::SessionNotFound
-            })?;
+        {
+            warn!(
+                session_code = %session_code,
+                sso_session_id = %sso_session_id,
+                error = ?e,
+                "failed to complete the login on the auth session"
+            );
+            if guarded
+                && opened_here
+                && let Ok(opened) = Unscoped::new(opened_session).in_realm(scope)
+            {
+                let _ = self
+                    .user_session_repository
+                    .delete(&opened)
+                    .await
+                    .inspect_err(|e| warn!(error = ?e, "Failed to remove an SSO session opened for a login that did not complete"));
+            }
+            return Err(CoreError::SessionNotFound);
+        }
 
         let completion = self.build_auth_completion(&auth_session, &authorization_code)?;
 

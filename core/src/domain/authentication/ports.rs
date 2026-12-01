@@ -64,12 +64,18 @@ pub trait AuthSessionRepository: Send + Sync {
         &self,
         code: String,
     ) -> impl Future<Output = Result<Option<Unscoped<AuthSession>>, AuthenticationError>> + Send;
+    /// Stamps the authorization code, the user and the SSO session on the
+    /// authorization request. With `evidence`, the proof this request just
+    /// established is recorded in the same statement, under the conditions
+    /// `record_authentication` checks (open, unexpired, no code yet, no other
+    /// user), so a request that lost a race issues nothing.
     fn complete_login(
         &self,
         session_code: Uuid,
         code: String,
         user_id: Uuid,
         user_session_id: Uuid,
+        evidence: Option<ferriskey_domain::authentication::evidence::AuthenticationEvidence>,
     ) -> impl Future<Output = Result<(), AuthenticationError>> + Send;
     fn record_authentication(
         &self,
