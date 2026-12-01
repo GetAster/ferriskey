@@ -83,6 +83,10 @@ pub fn router_with_metrics(
         },
     );
 
+    ferriskey_core::domain::authentication::certificate_binding::CertificateBoundClients::parse(
+        &state.args.server.certificate_bound_clients.join(","),
+    )
+    .map_err(|error| anyhow::anyhow!("Invalid CERTIFICATE_BOUND_CLIENTS: {error}"))?;
     ferriskey_api_core::passkey_sign_in::PasskeySignInClients::parse(
         &state.args.server.passkey_sign_in_clients,
     )

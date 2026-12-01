@@ -192,6 +192,8 @@ pub async fn passkey_sign_in_start(
             prompt_consent: prompt.contains(&"consent"),
             issuer: Some(issuer),
             resource: params.resource.clone(),
+            certificate_thumbprint: params.cnf_x5t_s256.clone(),
+            certificate_bound: state.is_certificate_bound(&realm_name, &params.client_id),
         })
         .await
         .map_err(ApiError::from)?;
