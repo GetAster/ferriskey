@@ -184,3 +184,52 @@ fn an_otp_login_to_a_client_put_in_maintenance_meanwhile_is_refused() {
         );
     });
 }
+
+#[test]
+#[ignore = "requires PostgreSQL"]
+fn simultaneous_password_submissions_on_one_request_complete_it_once_and_leave_one_session() {
+    let app = app();
+    rt().block_on(async {
+        let server = app.server();
+        let client = app.client(ClientSpec::public().with_direct_access()).await;
+        let user = app.user(&server, PASSWORD).await;
+        for round in 0..10 {
+            let authorized = authorize(&server, app, &client.client_id, &[]).await;
+            assert_eq!(authorized.status_code(), 302, "{}", authorized.text());
+            let session = authorized.cookie("FERRISKEY_SESSION");
+            let submit = || {
+                server
+                    .post(&app.path("/login-actions/authenticate"))
+                    .add_cookie(session.clone())
+                    .add_query_param("client_id", &client.client_id)
+                    .json(&json!({ "username": user.username, "password": PASSWORD }))
+            };
+            let before: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM user_sessions WHERE user_id=$1::uuid")
+                    .bind(&user.id)
+                    .fetch_one(&app.pool)
+                    .await
+                    .unwrap();
+            let (a, b, c, d) = tokio::join!(submit(), submit(), submit(), submit());
+            let answers = [a, b, c, d];
+            let completed = answers.iter().filter(|a| a.status_code() == 200).count();
+            assert_eq!(
+                completed,
+                1,
+                "round {round}: {:?}",
+                answers.iter().map(|a| a.status_code()).collect::<Vec<_>>()
+            );
+            let after: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM user_sessions WHERE user_id=$1::uuid")
+                    .bind(&user.id)
+                    .fetch_one(&app.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                after - before,
+                1,
+                "round {round}: one SSO session per completed login"
+            );
+        }
+    });
+}
