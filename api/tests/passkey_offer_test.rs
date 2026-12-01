@@ -408,6 +408,7 @@ mod passkey_sign_in {
     };
 
     const DESKTOP: &str = "https://desktop.example";
+    const VIEWER_ADDRESS: &str = "203.0.113.50";
     const RP_ID: &str = "localhost";
     const PHR: &str = r#"{"id_token":{"acr":{"essential":true,"value":"phr"}}}"#;
 
@@ -415,6 +416,7 @@ mod passkey_sign_in {
         let args = Args {
             server: ServerArgs {
                 passkey_sign_in_clients: vec![format!("{}/{client_id}={DESKTOP}", app.realm)],
+                trust_forwarded_for: true,
                 ..ServerArgs::default()
             },
             ..Args::default()
@@ -533,6 +535,7 @@ mod passkey_sign_in {
         server
             .post(&app.path("/passkey-sign-in/finish"))
             .add_header("origin", origin)
+            .add_header("x-forwarded-for", VIEWER_ADDRESS)
             .json(body)
             .await
     }
@@ -662,11 +665,27 @@ mod passkey_sign_in {
                 "a click shows the modal prompt"
             );
             let challenge = public_key["challenge"].as_str().unwrap();
+            let passkey_failures = || async {
+                sqlx::query_as::<_, (Option<String>, Value)>(
+                    "SELECT ip_address, details FROM security_events WHERE realm_id=$1 AND event_type='login_failure' AND details->>'method'='passkey' ORDER BY created_at",
+                )
+                .bind(app.realm_id)
+                .fetch_all(&app.pool)
+                .await
+                .unwrap()
+            };
+            let before = passkey_failures().await.len();
             let forged = finish(&server, app, DESKTOP, &json!({
                 "transaction": started["transaction"],
                 "credential": assertion("https://other.example", challenge, &cred_id, &key, user),
             })).await;
             assert!(forged.status_code().is_client_error(), "{}", forged.text());
+            // The refused answer is in the audit log, with the viewer's address.
+            let recorded = passkey_failures().await;
+            assert_eq!(recorded.len(), before + 1, "{recorded:?}");
+            let (address, details) = recorded.last().unwrap();
+            assert_eq!(address.as_deref(), Some(VIEWER_ADDRESS));
+            assert!(details["reason"].as_str().unwrap().starts_with("webauthn_"), "{details}");
 
             // The trusted origin's assertion completes the sign-in.
             let started = start(
