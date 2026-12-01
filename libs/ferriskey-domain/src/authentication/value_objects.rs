@@ -74,6 +74,8 @@ pub struct GrantTypeParams {
     pub scope: Option<String>,
     pub code_verifier: Option<String>,
     pub resource: Option<String>,
+    /// The client is listed in CERTIFICATE_BOUND_CLIENTS.
+    pub certificate_bound: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -197,6 +199,9 @@ pub struct GenerateTokenInput {
     pub auth_time: Option<i64>,
     pub auth_evidence: Option<crate::authentication::evidence::AuthenticationEvidence>,
     pub resource: Option<String>,
+    /// Binds the access token to this certificate thumbprint
+    /// (`cnf.x5t#S256`) and types it `at+jwt`.
+    pub certificate_thumbprint: Option<String>,
 }
 
 /// Request received by the application layer for a client-scope evaluation. The application

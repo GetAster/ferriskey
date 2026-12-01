@@ -820,6 +820,7 @@ pub(crate) mod tests {
             prompt_consent: false,
             issuer: None,
             resource: None,
+            certificate_thumbprint: None,
         }
     }
 

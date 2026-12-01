@@ -80,6 +80,10 @@ pub struct AuthSession {
     pub prompt_consent: bool,
     pub issuer: Option<String>,
     pub resource: Option<String>,
+    /// The client certificate's SHA-256 thumbprint the access token is bound
+    /// to (`cnf.x5t#S256`), for clients listed in CERTIFICATE_BOUND_CLIENTS.
+    #[serde(default)]
+    pub certificate_thumbprint: Option<String>,
 }
 
 impl RealmOwned for AuthSession {
@@ -145,6 +149,7 @@ impl AuthSession {
             prompt_consent: params.prompt_consent,
             issuer: params.issuer,
             resource: params.resource,
+            certificate_thumbprint: None,
         }
     }
 }

@@ -441,6 +441,15 @@ pub struct ServerArgs {
     )]
     pub passkey_sign_in_clients: Vec<String>,
     #[arg(
+        long = "certificate-bound-clients",
+        env = "CERTIFICATE_BOUND_CLIENTS",
+        name = "CERTIFICATE_BOUND_CLIENTS",
+        num_args = 0..,
+        value_delimiter = ',',
+        long_help = "Clients whose access tokens are bound to a certificate, comma-separated, each as realm/client_id. Their authorization requests must carry a resource and cnf_x5t_s256 (the base64url SHA-256 thumbprint of the certificate the token will be presented with); the code exchange issues an at+jwt access token with cnf.x5t#S256, at most five minutes long, and no refresh token. Every other client is refused cnf_x5t_s256. Empty by default."
+    )]
+    pub certificate_bound_clients: Vec<String>,
+    #[arg(
         short = 'H',
         long = "server-host",
         env = "SERVER_HOST",
@@ -498,6 +507,7 @@ impl Default for ServerArgs {
         Self {
             allowed_origins: vec![],
             passkey_sign_in_clients: vec![],
+            certificate_bound_clients: vec![],
             host: "0.0.0.0".into(),
             port: 3333,
             root_path: String::new(),

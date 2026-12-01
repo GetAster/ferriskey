@@ -1055,6 +1055,9 @@ impl RefreshPlan {
 enum RefreshRow {
     Insert,
     AlreadyStored,
+    /// No refresh token leaves the server or is stored: a certificate-bound
+    /// access token must not be renewable into one bound to nothing.
+    Withhold,
 }
 
 struct SignedAccessToken {
@@ -1904,6 +1907,7 @@ where
             auth_time: None,
             auth_evidence: None,
             resource: None,
+            certificate_thumbprint: None,
         };
 
         // Effective role scope mappings: the user's directly-assigned roles plus roles inherited
@@ -2261,8 +2265,20 @@ where
         {
             claims.additional_claims.extend(evidence.claims());
         }
+        // Only the stored authorization request can bind a token to a
+        // certificate; a mapper's `cnf` never reaches the token.
+        claims.additional_claims.remove("cnf");
+        let typ = match &input.certificate_thumbprint {
+            Some(thumbprint) => {
+                claims
+                    .additional_claims
+                    .insert("cnf".into(), serde_json::json!({ "x5t#S256": thumbprint }));
+                Some(crate::domain::authentication::certificate_binding::ACCESS_TOKEN_TYPE)
+            }
+            None => None,
+        };
 
-        let jwt = encode_token_with_key(&claims, claims.exp.unwrap_or(0), &key)
+        let jwt = encode_token_with_key_typed(&claims, claims.exp.unwrap_or(0), &key, typ)
             .instrument(info_span!("auth.create_jwt.sign_access"))
             .await
             .map_err(|e| {
@@ -2359,9 +2375,20 @@ where
         user_roles: &[Role],
         input: GenerateTokenInput,
     ) -> Result<(Jwt, Jwt, Option<Jwt>), CoreError> {
+        self.create_jwt_with(client_scopes, user_roles, RefreshRow::Insert, input)
+            .await
+    }
+
+    async fn create_jwt_with(
+        &self,
+        client_scopes: &ClientScopeSet,
+        user_roles: &[Role],
+        refresh_row: RefreshRow,
+        input: GenerateTokenInput,
+    ) -> Result<(Jwt, Jwt, Option<Jwt>), CoreError> {
         let plan = RefreshPlan::new(self.refresh_token_format, input.refresh_token_lifetime)?;
 
-        self.mint_token_set(client_scopes, user_roles, input, plan, RefreshRow::Insert)
+        self.mint_token_set(client_scopes, user_roles, input, plan, refresh_row)
             .await
     }
 
@@ -2395,6 +2422,11 @@ where
 
         match refresh_row {
             RefreshRow::AlreadyStored => {}
+            RefreshRow::Withhold => {
+                self.record_participant(&signed.claims, input.realm.id())
+                    .instrument(info_span!("auth.create_jwt.persist"))
+                    .await?;
+            }
             RefreshRow::Insert => {
                 let persist_access = self.record_participant(&signed.claims, input.realm.id());
                 let refresh_token_expires_at = Utc
@@ -2468,6 +2500,7 @@ where
             auth_time: None,
             auth_evidence: None,
             resource: None,
+            certificate_thumbprint: None,
         };
 
         let client_scopes = self
@@ -2819,6 +2852,19 @@ where
             params.resource.as_deref(),
             &realm_settings.allowed_resources,
         )?;
+        // A binding promised at authorize is kept even if the client has left
+        // the list since; a listed client's code without one is refused.
+        let certificate_thumbprint = match (
+            auth_session.certificate_thumbprint.clone(),
+            params.certificate_bound,
+        ) {
+            (Some(thumbprint), _) if auth_session.resource.is_some() => Some(thumbprint),
+            (None, false) => None,
+            _ => {
+                warn!(client_id = %params.client_id, "Refused a certificate-bound code without its binding");
+                return Err(CoreError::InvalidAuthorizationCode);
+            }
+        };
 
         // PKCE verification (RFC 7636 §4.6).
         match (
@@ -2903,7 +2949,12 @@ where
 
         info!("Final scope for authorization code grant: {}", final_scope);
 
-        let lifetimes = TokenLifetimes::resolve(&realm_settings, &client);
+        let mut lifetimes = TokenLifetimes::resolve(&realm_settings, &client);
+        if certificate_thumbprint.is_some() {
+            lifetimes.access_token = lifetimes
+                .access_token
+                .min(crate::domain::authentication::certificate_binding::MAX_LIFETIME_SECONDS);
+        }
 
         // The SSO session backing this login. Every token minted below carries its
         // id as `sid`, which is what lets revocation take effect on introspection
@@ -2930,10 +2981,16 @@ where
         self.enforce_authentication_requirements(auth_session, user.id)
             .await?;
 
+        let refresh_row = if certificate_thumbprint.is_some() {
+            RefreshRow::Withhold
+        } else {
+            RefreshRow::Insert
+        };
         let (jwt, refresh_token, id_token) = self
-            .create_jwt(
+            .create_jwt_with(
                 &client_scopes,
                 &user_roles,
+                refresh_row,
                 GenerateTokenInput {
                     base_url: params.base_url,
                     client_id: params.client_id.clone(),
@@ -2954,6 +3011,7 @@ where
                     auth_time: Some(user_session.authenticated_at.timestamp()),
                     auth_evidence: auth_session.auth_evidence.clone(),
                     resource,
+                    certificate_thumbprint: certificate_thumbprint.clone(),
                 },
             )
             .await
@@ -3018,6 +3076,14 @@ where
             "Generated JWT for authorization code grant, user_id: {}, client_id: {}, scope: {}",
             user.id, params.client_id, final_scope
         );
+
+        if certificate_thumbprint.is_some() {
+            return Ok(JwtToken::bearer(
+                jwt.token,
+                Self::expires_in_from(jwt.expires_at),
+                id_token_value,
+            ));
+        }
 
         Ok(JwtToken::new(
             jwt.token,
@@ -3139,6 +3205,7 @@ where
                     auth_time: None,
                     auth_evidence: None,
                     resource,
+                    certificate_thumbprint: None,
                 },
                 id_token,
                 &account.membership,
@@ -3523,6 +3590,7 @@ where
                     auth_time: Some(user_session.authenticated_at.timestamp()),
                     auth_evidence: user_session.auth_evidence.clone(),
                     resource,
+                    certificate_thumbprint: None,
                 },
             )
             .instrument(info_span!("auth.password.create_jwt"))
@@ -3738,6 +3806,7 @@ where
                         .and_then(|e| e.authenticated_at),
                     auth_evidence: consumed.auth_evidence.clone(),
                     resource,
+                    certificate_thumbprint: None,
                 },
                 plan,
                 RefreshRow::AlreadyStored,
@@ -3902,6 +3971,7 @@ where
                                 .and_then(|e| e.authenticated_at),
                             auth_evidence: stored.auth_evidence.clone(),
                             resource,
+                            certificate_thumbprint: None,
                         },
                         plan,
                         RefreshRow::AlreadyStored,
@@ -5483,6 +5553,27 @@ where
             }
         }
 
+        // A certificate-bound client names the certificate and the exact
+        // resource here, where they are fixed for the whole transaction. No
+        // other client may ask for a binding it would silently not get.
+        if input.certificate_bound {
+            if input.resource.is_none() {
+                warn!(client_id = %input.client_id, "Refused a certificate-bound authorization request without a resource");
+                return Err(CoreError::InvalidTarget);
+            }
+            if !input
+                .certificate_thumbprint
+                .as_deref()
+                .is_some_and(crate::domain::authentication::certificate_binding::is_thumbprint)
+            {
+                warn!(client_id = %input.client_id, "Refused a certificate-bound authorization request without a valid cnf_x5t_s256");
+                return Err(CoreError::InvalidRequest);
+            }
+        } else if input.certificate_thumbprint.is_some() {
+            warn!(client_id = %input.client_id, "Refused cnf_x5t_s256 from a client whose tokens are not certificate-bound");
+            return Err(CoreError::InvalidRequest);
+        }
+
         let flow_id = self.flow_recorder.start_flow(
             scope.realm(),
             Some(input.client_id.clone()),
@@ -5514,6 +5605,7 @@ where
         };
         let mut new_session = AuthSession::new(params);
         new_session.auth_requirements = input.auth_requirements;
+        new_session.certificate_thumbprint = input.certificate_thumbprint;
         let session = self
             .auth_session_repository
             .create(&new_session)
@@ -5629,14 +5721,24 @@ where
             scope: input.scope,
             code_verifier: input.code_verifier,
             resource: input.resource,
+            certificate_bound: input.certificate_bound,
         };
 
-        let result = self
-            .authenticate_with_grant_type(grant_type, params)
-            .instrument(info_span!(
-                "auth.exchange_token.authenticate_with_grant_type"
+        // Every token such a client holds is bound to a certificate, and only
+        // the authorization code carries the binding.
+        let result = if params.certificate_bound && grant_type != GrantType::Code {
+            warn!(client_id = %params.client_id, %grant_type, "Refused a grant that cannot bind its token to a certificate");
+            Err(CoreError::UnauthorizedClient(
+                "This client receives certificate-bound tokens through the authorization code only"
+                    .into(),
             ))
-            .await;
+        } else {
+            self.authenticate_with_grant_type(grant_type, params)
+                .instrument(info_span!(
+                    "auth.exchange_token.authenticate_with_grant_type"
+                ))
+                .await
+        };
 
         let duration = (Utc::now() - exchange_start).num_milliseconds();
         match &result {
@@ -6800,6 +6902,7 @@ where
                         auth_time: Some(user_session.authenticated_at.timestamp()),
                         auth_evidence: None,
                         resource: None,
+                        certificate_thumbprint: None,
                     },
                 )
                 .await?;
@@ -6899,8 +7002,22 @@ async fn encode_token_with_key<T: Serialize>(
     expires_at: i64,
     key_pair: &JwtKeyPair,
 ) -> Result<Jwt, CoreError> {
+    encode_token_with_key_typed(claims, expires_at, key_pair, None).await
+}
+
+/// `typ` overrides the header's default `JWT`, as RFC 9068 asks of access
+/// tokens a resource server must not confuse with any other token.
+async fn encode_token_with_key_typed<T: Serialize>(
+    claims: &T,
+    expires_at: i64,
+    key_pair: &JwtKeyPair,
+    typ: Option<&str>,
+) -> Result<Jwt, CoreError> {
     let mut header = Header::new(key_pair.alg.jwt_algorithm());
     header.kid = Some(key_pair.id.to_string());
+    if let Some(typ) = typ {
+        header.typ = Some(typ.to_string());
+    }
     let signing_input = signing_input(&header, claims).map_err(token_generation_error)?;
 
     let permit = SIGNING_PERMITS
@@ -7147,6 +7264,7 @@ mod tests {
             prompt_consent: false,
             issuer: None,
             resource: None,
+            certificate_thumbprint: None,
         }
     }
 
