@@ -80,6 +80,7 @@ impl TryFrom<crate::entity::auth_sessions::Model> for AuthSession {
             prompt_consent: model.prompt_consent,
             issuer: model.issuer,
             resource: model.resource,
+            certificate_thumbprint: model.certificate_thumbprint,
         })
     }
 }
@@ -141,6 +142,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
             reauth_session_id: Set(session.reauth_session_id),
             issuer: Set(session.issuer.clone()),
             resource: Set(session.resource.clone()),
+            certificate_thumbprint: Set(session.certificate_thumbprint.clone()),
         };
 
         let t = model

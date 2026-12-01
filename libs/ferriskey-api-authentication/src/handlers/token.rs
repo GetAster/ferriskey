@@ -295,6 +295,7 @@ async fn token_response(
         ip_address: context.ip_address,
         user_agent: context.user_agent,
         resource: payload.resource,
+        certificate_bound: state.is_certificate_bound(&realm_name, &client_id),
     };
 
     // The device_code grant is served by the device flow polling path so its

@@ -134,6 +134,12 @@ pub struct AuthRequest {
     /// Must be one of the realm's allowed resources.
     #[serde(default)]
     pub resource: Option<String>,
+    /// RFC 8705 `x5t#S256` for clients whose access tokens are bound to a
+    /// certificate: the base64url SHA-256 thumbprint of the certificate the
+    /// token will be presented with. Required from those clients, refused
+    /// from every other.
+    #[serde(default)]
+    pub cnf_x5t_s256: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -255,6 +261,8 @@ pub async fn auth_handler(
             prompt_consent: prompt.as_ref().is_some_and(|prompt| prompt.consent),
             issuer: Some(issuer.clone()),
             resource: params.resource.clone(),
+            certificate_thumbprint: params.cnf_x5t_s256.clone(),
+            certificate_bound: state.is_certificate_bound(&realm_name, &params.client_id),
         })
         .await
     {
