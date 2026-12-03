@@ -24,6 +24,7 @@ pub struct Model {
     pub revoked_at: Option<DateTime>,
     pub kty: String,
     pub alg: String,
+    pub staged: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]
@@ -39,6 +40,7 @@ pub enum Column {
     RevokedAt,
     Kty,
     Alg,
+    Staged,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DerivePrimaryKey)]
@@ -73,6 +75,7 @@ impl ColumnTrait for Column {
             Self::RevokedAt => ColumnType::DateTime.def().null(),
             Self::Kty => ColumnType::Text.def(),
             Self::Alg => ColumnType::Text.def(),
+            Self::Staged => ColumnType::Boolean.def(),
         }
     }
 }

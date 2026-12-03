@@ -935,6 +935,16 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         line: 153,
     },
     AuthzRow {
+        service_fn: "stage_signing_key",
+        policy_fn: "can_update_realm",
+        action: actions::SIGNING_KEY_STAGE,
+        resource: EntityType::REALM,
+        permissions: &[Permissions::ManageRealm],
+        self_bypass: false,
+        file: "core/src/domain/realm/signing_key_services.rs",
+        line: 172,
+    },
+    AuthzRow {
         service_fn: "rotate_signing_key",
         policy_fn: "can_update_realm",
         action: actions::SIGNING_KEY_ROTATE,
@@ -942,7 +952,7 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         permissions: &[Permissions::ManageRealm],
         self_bypass: false,
         file: "core/src/domain/realm/signing_key_services.rs",
-        line: 172,
+        line: 202,
     },
     AuthzRow {
         service_fn: "revoke_signing_key",
@@ -952,7 +962,7 @@ pub const AUTHZ_MATRIX: &[AuthzRow] = &[
         permissions: &[Permissions::ManageRealm],
         self_bypass: false,
         file: "core/src/domain/realm/signing_key_services.rs",
-        line: 204,
+        line: 234,
     },
     AuthzRow {
         service_fn: "export_realm",

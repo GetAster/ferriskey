@@ -163,6 +163,16 @@ impl SigningKeyService for ApplicationService {
             .await
     }
 
+    async fn stage_signing_key(
+        &self,
+        identity: Identity,
+        realm_name: String,
+    ) -> Result<SigningKey, CoreError> {
+        self.signing_key_service
+            .stage_signing_key(identity, realm_name)
+            .await
+    }
+
     async fn rotate_signing_key(
         &self,
         identity: Identity,

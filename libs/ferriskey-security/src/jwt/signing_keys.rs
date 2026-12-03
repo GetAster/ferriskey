@@ -14,6 +14,9 @@ pub const VERIFICATION_LEEWAY: Duration = Duration::seconds(60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SigningKeyStatus {
+    /// Staged ahead of promotion: published so that verifiers can fetch it
+    /// before anything is signed with it, never signing until rotated in.
+    Next,
     Active,
     Passive,
     Retired,
@@ -25,12 +28,16 @@ pub struct SigningKeyLifecycle {
     pub rotated_at: Option<DateTime<Utc>>,
     pub retire_at: Option<DateTime<Utc>>,
     pub revoked_at: Option<DateTime<Utc>>,
+    pub staged: bool,
 }
 
 impl SigningKeyLifecycle {
     pub fn status_at(&self, now: DateTime<Utc>) -> SigningKeyStatus {
         if self.revoked_at.is_some() {
             return SigningKeyStatus::Revoked;
+        }
+        if self.staged {
+            return SigningKeyStatus::Next;
         }
 
         match self.retire_at {
@@ -88,29 +95,46 @@ pub struct PassiveKey {
     pub retire_at: DateTime<Utc>,
 }
 
-/// The keys of a realm that are published: the active one, which signs, and the
-/// passive ones, which only verify until they retire.
+/// The keys of a realm that are published: the active one, which signs, the
+/// staged next one, which will sign after the next rotation, and the passive
+/// ones, which only verify until they retire.
 #[derive(Clone)]
 pub struct RealmKeySet {
     active: JwtKeyPair,
+    next: Option<JwtKeyPair>,
     passive: Vec<PassiveKey>,
 }
 
 impl RealmKeySet {
     pub fn new(active: JwtKeyPair, passive: Vec<PassiveKey>) -> Self {
-        Self { active, passive }
+        Self {
+            active,
+            next: None,
+            passive,
+        }
+    }
+
+    pub fn with_next(mut self, next: Option<JwtKeyPair>) -> Self {
+        self.next = next;
+        self
     }
 
     pub fn active(&self) -> &JwtKeyPair {
         &self.active
     }
 
+    pub fn next(&self) -> Option<&JwtKeyPair> {
+        self.next.as_ref()
+    }
+
     pub fn all(&self) -> impl Iterator<Item = &JwtKeyPair> {
-        std::iter::once(&self.active).chain(self.passive.iter().map(|passive| &passive.key))
+        std::iter::once(&self.active)
+            .chain(self.next.iter())
+            .chain(self.passive.iter().map(|passive| &passive.key))
     }
 
     pub fn published_at(&self, now: DateTime<Utc>) -> impl Iterator<Item = &JwtKeyPair> {
-        std::iter::once(&self.active).chain(
+        std::iter::once(&self.active).chain(self.next.iter()).chain(
             self.passive
                 .iter()
                 .filter(move |passive| now < passive.retire_at)
@@ -169,6 +193,7 @@ mod tests {
             rotated_at: Some(at(0)),
             retire_at: Some(at(100)),
             revoked_at: None,
+            staged: false,
         };
 
         assert_eq!(lifecycle.status_at(at(99)), SigningKeyStatus::Passive);
@@ -185,6 +210,7 @@ mod tests {
             rotated_at: Some(at(0)),
             retire_at: Some(at(100)),
             revoked_at: Some(at(10)),
+            staged: false,
         };
 
         assert_eq!(active.status_at(at(1)), SigningKeyStatus::Revoked);
@@ -250,5 +276,45 @@ mod tests {
         assert!(after_retirement.is_none());
         assert!(unknown.is_none());
         assert_eq!(without_kid.map(|key| key.id), Some(active));
+    }
+
+    #[test]
+    fn a_staged_key_is_next_until_revoked() {
+        let staged = SigningKeyLifecycle {
+            staged: true,
+            ..SigningKeyLifecycle::default()
+        };
+        let revoked = SigningKeyLifecycle {
+            staged: true,
+            revoked_at: Some(at(0)),
+            ..SigningKeyLifecycle::default()
+        };
+
+        assert_eq!(staged.status_at(at(1)), SigningKeyStatus::Next);
+        assert_eq!(revoked.status_at(at(1)), SigningKeyStatus::Revoked);
+    }
+
+    #[test]
+    fn the_next_key_is_published_after_the_active_one_and_never_signs() {
+        let active = Uuid::new_v4();
+        let next = Uuid::new_v4();
+        let passive = Uuid::new_v4();
+        let set = RealmKeySet::new(
+            key_pair(active),
+            vec![PassiveKey {
+                key: key_pair(passive),
+                retire_at: at(100),
+            }],
+        )
+        .with_next(Some(key_pair(next)));
+
+        let published: Vec<Uuid> = set.published_at(at(50)).map(|key| key.id).collect();
+
+        assert_eq!(published, vec![active, next, passive]);
+        assert_eq!(set.active().id, active);
+        assert_eq!(
+            set.verification_key(None, at(50)).map(|key| key.id),
+            Some(active)
+        );
     }
 }

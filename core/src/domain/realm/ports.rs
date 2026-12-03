@@ -105,6 +105,12 @@ pub trait SigningKeyService: Send + Sync {
         realm_name: String,
     ) -> impl Future<Output = Result<Vec<SigningKey>, CoreError>> + Send;
 
+    fn stage_signing_key(
+        &self,
+        identity: Identity,
+        realm_name: String,
+    ) -> impl Future<Output = Result<SigningKey, CoreError>> + Send;
+
     fn rotate_signing_key(
         &self,
         identity: Identity,

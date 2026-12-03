@@ -162,6 +162,31 @@ where
     }
 
     #[instrument(skip(self, identity))]
+    async fn stage_signing_key(
+        &self,
+        identity: Identity,
+        realm_name: String,
+    ) -> Result<SigningKey, CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &realm_name).await?;
+
+        ensure_policy(
+            self.policy.can_update_realm(&identity, scope.realm()).await,
+            "insufficient permissions",
+        )?;
+
+        let key = self
+            .signing_key_repository
+            .stage_next_key(scope.id())
+            .await
+            .map_err(|error| CoreError::InvalidKey(error.to_string()))?;
+
+        self.record(&scope, &identity, SecurityEventType::SigningKeyStaged, &key)
+            .await?;
+
+        Ok(key)
+    }
+
+    #[instrument(skip(self, identity))]
     async fn rotate_signing_key(
         &self,
         identity: Identity,

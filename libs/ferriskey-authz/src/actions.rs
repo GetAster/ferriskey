@@ -112,6 +112,7 @@ pub const SECURITY_EVENT_VERIFY_CHAIN: ActionId = ActionId::new("security_event:
 pub const SIGNING_KEY_LIST: ActionId = ActionId::new("signing_key:list");
 pub const SIGNING_KEY_REVOKE: ActionId = ActionId::new("signing_key:revoke");
 pub const SIGNING_KEY_ROTATE: ActionId = ActionId::new("signing_key:rotate");
+pub const SIGNING_KEY_STAGE: ActionId = ActionId::new("signing_key:stage");
 pub const USER_BULK_DELETE: ActionId = ActionId::new("user:bulk_delete");
 pub const USER_CREATE: ActionId = ActionId::new("user:create");
 pub const USER_DELETE: ActionId = ActionId::new("user:delete");
@@ -230,6 +231,7 @@ pub const ALL: &[ActionId] = &[
     SIGNING_KEY_LIST,
     SIGNING_KEY_REVOKE,
     SIGNING_KEY_ROTATE,
+    SIGNING_KEY_STAGE,
     USER_BULK_DELETE,
     USER_CREATE,
     USER_DELETE,

@@ -21,7 +21,8 @@ use super::handlers::resource_owners::{
 };
 use super::handlers::signing_keys::{
     __path_list_signing_keys, __path_revoke_signing_key, __path_rotate_signing_key,
-    list_signing_keys, revoke_signing_key, rotate_signing_key,
+    __path_stage_signing_key, list_signing_keys, revoke_signing_key, rotate_signing_key,
+    stage_signing_key,
 };
 use super::handlers::update_password_policy::{
     __path_update_password_policy, update_password_policy,
@@ -60,6 +61,7 @@ fn realm_named_import() -> Path<String> {
     update_password_policy,
     get_public_password_policy,
     list_signing_keys,
+    stage_signing_key,
     rotate_signing_key,
     revoke_signing_key,
     export_realm,
@@ -132,6 +134,13 @@ pub fn realm_routes(state: AppState) -> Router<AppState> {
         .route(
             &format!("{}/realms/{{realm_name}}/keys", state.args.server.root_path),
             get(list_signing_keys),
+        )
+        .route(
+            &format!(
+                "{}/realms/{{realm_name}}/keys/next",
+                state.args.server.root_path
+            ),
+            post(stage_signing_key),
         )
         .route(
             &format!(

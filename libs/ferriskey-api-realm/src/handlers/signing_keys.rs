@@ -30,7 +30,7 @@ pub struct SigningKeyResponse {
     path = "/{realm_name}/keys",
     tag = "realm",
     summary = "List the signing keys of a realm",
-    description = "Lists every key the realm has signed with, newest first. The active key signs; passive keys are still published for verification until `retire_at`; retired and revoked keys are kept for audit and never published. No private material is returned.",
+    description = "Lists every key of the realm, newest first. The active key signs; the next key is staged and published ahead of promotion; passive keys are still published for verification until `retire_at`; retired and revoked keys are kept for audit and never published. No private material is returned.",
     params(
         ("realm_name" = String, Path, description = "Realm name"),
     ),
@@ -56,10 +56,39 @@ pub async fn list_signing_keys(
 
 #[utoipa::path(
     post,
+    path = "/{realm_name}/keys/next",
+    tag = "realm",
+    summary = "Stage the next signing key of a realm",
+    description = "Generates the key the next rotation will promote, using the realm's `default_signing_algorithm`, and publishes it in the JWKS at once so that verifiers can fetch it before anything is signed with it. It signs nothing until rotated in. Staging again before that returns the same key.",
+    params(
+        ("realm_name" = String, Path, description = "Realm name"),
+    ),
+    responses(
+        (status = 201, description = "The staged next key", body = SigningKeyResponse),
+        (status = 401, description = "Realm not found", body = ApiErrorResponse),
+        (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
+        (status = 500, description = "Internal server error", body = ApiErrorResponse),
+    ),
+)]
+pub async fn stage_signing_key(
+    Path(realm_name): Path<String>,
+    State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
+) -> Result<Response<SigningKeyResponse>, ApiError> {
+    state
+        .service
+        .stage_signing_key(identity, realm_name)
+        .await
+        .map(|data| Response::Created(SigningKeyResponse { data }))
+        .map_err(ApiError::from)
+}
+
+#[utoipa::path(
+    post,
     path = "/{realm_name}/keys/rotate",
     tag = "realm",
     summary = "Rotate the signing key of a realm",
-    description = "Generates a new active key that signs from now on. The previous active key becomes passive: it stays in the JWKS and the SAML descriptor until the longest token lifetime of the realm, client overrides included, has passed, then retires.",
+    description = "Makes a new key active: the staged next key when there is one (its kid is unchanged), otherwise a newly generated key of the realm's `default_signing_algorithm`. It signs from now on. The previous active key becomes passive: it stays in the JWKS and the SAML descriptor until the longest token lifetime of the realm, client overrides included, has passed, then retires.",
     params(
         ("realm_name" = String, Path, description = "Realm name"),
     ),
@@ -88,7 +117,7 @@ pub async fn rotate_signing_key(
     path = "/{realm_name}/keys/{kid}/revoke",
     tag = "realm",
     summary = "Revoke a signing key of a realm",
-    description = "Withdraws the key from the JWKS and the SAML descriptor at once: every token it signed stops verifying. Revoking the active key installs a new active key first. Revoking a key twice changes nothing.",
+    description = "Withdraws the key from the JWKS and the SAML descriptor at once: every token it signed stops verifying. Revoking the active key installs a new active key first: the staged next key when there is one. Revoking the staged next key withdraws it. Revoking a key twice changes nothing.",
     params(
         ("realm_name" = String, Path, description = "Realm name"),
         ("kid" = Uuid, Path, description = "Key id, as published in the JWKS"),

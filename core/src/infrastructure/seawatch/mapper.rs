@@ -123,6 +123,7 @@ mod tests {
         SecurityEventType::AccountSelected,
         SecurityEventType::AccountSelectionDenied,
         SecurityEventType::DeviceSessionCreated,
+        SecurityEventType::SigningKeyStaged,
         SecurityEventType::SigningKeyRotated,
         SecurityEventType::SigningKeyRevoked,
         SecurityEventType::RealmExported,
@@ -194,6 +195,7 @@ mod tests {
                 | SecurityEventType::AccountSelected
                 | SecurityEventType::AccountSelectionDenied
                 | SecurityEventType::DeviceSessionCreated
+                | SecurityEventType::SigningKeyStaged
                 | SecurityEventType::SigningKeyRotated
                 | SecurityEventType::SigningKeyRevoked
                 | SecurityEventType::RealmExported

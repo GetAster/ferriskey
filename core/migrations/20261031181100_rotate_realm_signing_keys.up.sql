@@ -7,8 +7,11 @@ ALTER TABLE jwt_keys
 
 DROP INDEX IF EXISTS jwt_keys_realm_id_key;
 
-CREATE INDEX jwt_keys_realm_id_idx ON jwt_keys (realm_id);
+-- Aster: IF NOT EXISTS, because Aster's 20261025000300 (applied first, and already
+-- applied in production) created both indexes; 20261203120000 rebuilds the second
+-- for upstream's columns.
+CREATE INDEX IF NOT EXISTS jwt_keys_realm_id_idx ON jwt_keys (realm_id);
 
-CREATE UNIQUE INDEX jwt_keys_one_active_per_realm
+CREATE UNIQUE INDEX IF NOT EXISTS jwt_keys_one_active_per_realm
     ON jwt_keys (realm_id)
     WHERE rotated_at IS NULL AND revoked_at IS NULL;

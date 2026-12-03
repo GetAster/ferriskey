@@ -243,14 +243,25 @@ pub trait SigningKeyRepository: Send + Sync {
         realm_id: RealmId,
     ) -> impl Future<Output = Result<Vec<SigningKey>, SecurityError>> + Send;
 
-    /// Installs a new active key. The previous one stays published for `grace`.
+    /// Stages the realm's next key: published at once so that verifiers can
+    /// fetch it, signing nothing until a rotation promotes it. Staging again
+    /// before that returns the same key. New keys follow the realm's
+    /// `default_signing_algorithm`.
+    fn stage_next_key(
+        &self,
+        realm_id: RealmId,
+    ) -> impl Future<Output = Result<SigningKey, SecurityError>> + Send;
+
+    /// Installs a new active key: the staged next key when there is one, or a
+    /// newly generated key. The previous one stays published for `grace`.
     fn rotate_key(
         &self,
         realm_id: RealmId,
         grace: chrono::Duration,
     ) -> impl Future<Output = Result<SigningKey, SecurityError>> + Send;
 
-    /// Withdraws `kid` at once. Revoking the active key installs a new one.
+    /// Withdraws `kid` at once. Revoking the active key installs a new one,
+    /// promoting the staged next key when there is one.
     /// `None` when the realm has no such key.
     fn revoke_key(
         &self,

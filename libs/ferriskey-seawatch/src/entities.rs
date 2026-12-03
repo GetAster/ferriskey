@@ -116,6 +116,9 @@ pub enum SecurityEventType {
     #[serde(rename = "device_session_created")]
     DeviceSessionCreated,
 
+    #[serde(rename = "signing_key_staged")]
+    SigningKeyStaged,
+
     #[serde(rename = "signing_key_rotated")]
     SigningKeyRotated,
 
@@ -177,6 +180,7 @@ impl SecurityEventType {
             "account_selected" => Self::AccountSelected,
             "account_selection_denied" => Self::AccountSelectionDenied,
             "device_session_created" => Self::DeviceSessionCreated,
+            "signing_key_staged" => Self::SigningKeyStaged,
             "signing_key_rotated" => Self::SigningKeyRotated,
             "signing_key_revoked" => Self::SigningKeyRevoked,
             "realm_exported" => Self::RealmExported,
@@ -231,6 +235,7 @@ impl Display for SecurityEventType {
             SecurityEventType::AccountSelected => write!(f, "account_selected"),
             SecurityEventType::AccountSelectionDenied => write!(f, "account_selection_denied"),
             SecurityEventType::DeviceSessionCreated => write!(f, "device_session_created"),
+            SecurityEventType::SigningKeyStaged => write!(f, "signing_key_staged"),
             SecurityEventType::SigningKeyRotated => write!(f, "signing_key_rotated"),
             SecurityEventType::SigningKeyRevoked => write!(f, "signing_key_revoked"),
             SecurityEventType::RealmExported => write!(f, "realm_exported"),

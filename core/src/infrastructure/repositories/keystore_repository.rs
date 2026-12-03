@@ -78,6 +78,7 @@ fn lifecycle_of(key: &jwt_keys::Model) -> SigningKeyLifecycle {
         rotated_at: key.rotated_at.map(utc),
         retire_at: key.retire_at.map(utc),
         revoked_at: key.revoked_at.map(utc),
+        staged: key.staged,
     }
 }
 
@@ -98,9 +99,18 @@ fn storage_error(error: sea_orm::DbErr) -> JwtError {
     JwtError::GenerationError(error.to_string())
 }
 
+/// Matches the predicate of the unique index `jwt_keys_one_active_per_realm`.
 fn active_key_filter() -> sea_orm::Condition {
     sea_orm::Condition::all()
         .add(jwt_keys::Column::RotatedAt.is_null())
+        .add(jwt_keys::Column::RevokedAt.is_null())
+        .add(jwt_keys::Column::Staged.eq(false))
+}
+
+/// Matches the predicate of the unique index `jwt_keys_one_next_per_realm`.
+fn next_key_filter() -> sea_orm::Condition {
+    sea_orm::Condition::all()
+        .add(jwt_keys::Column::Staged.eq(true))
         .add(jwt_keys::Column::RevokedAt.is_null())
 }
 
@@ -264,6 +274,7 @@ impl PostgresKeyStoreRepository {
             certificate: Set(Some(certificate)),
             kty: Set(alg.key_type().to_string()),
             alg: Set(alg.as_str().to_string()),
+            staged: Set(false),
             created_at: Set(now.naive_utc()),
             rotated_at: Set(None),
             retire_at: Set(None),
@@ -343,27 +354,30 @@ impl PostgresKeyStoreRepository {
         let generation = self.generation();
         let now = Utc::now();
 
+        let is_active = |row: &jwt_keys::Model| row.rotated_at.is_none() && !row.staged;
         let mut rows = self.published_rows(realm_id, now).await?;
-        if !rows.iter().any(|row| row.rotated_at.is_none()) {
+        if !rows.iter().any(is_active) {
             self.generate_first_key(realm_id).await?;
             rows = self.published_rows(realm_id, now).await?;
         }
 
         let mut active = None;
+        let mut next = None;
         let mut passive = Vec::with_capacity(rows.len().saturating_sub(1));
         for row in rows {
+            let staged = row.staged;
             let retire_at = row.retire_at.map(utc);
             let key = self.key_pair_of(row).await?;
-            match retire_at {
-                None => active = Some(key),
-                Some(retire_at) => passive.push(PassiveKey { key, retire_at }),
+            match (staged, retire_at) {
+                (true, _) => next = Some(key),
+                (false, None) => active = Some(key),
+                (false, Some(retire_at)) => passive.push(PassiveKey { key, retire_at }),
             }
         }
 
-        let set = Arc::new(RealmKeySet::new(
-            active.ok_or(JwtError::RealmKeyNotFound)?,
-            passive,
-        ));
+        let set = Arc::new(
+            RealmKeySet::new(active.ok_or(JwtError::RealmKeyNotFound)?, passive).with_next(next),
+        );
         self.remember_set(realm_id, &set, generation);
 
         Ok(set)
@@ -380,6 +394,47 @@ impl PostgresKeyStoreRepository {
             .await
             .map_err(storage_error)?
             .ok_or(JwtError::RealmKeyNotFound)
+    }
+
+    async fn staged_key<C: ConnectionTrait>(
+        &self,
+        connection: &C,
+        realm_id: Uuid,
+    ) -> Result<Option<jwt_keys::Model>, JwtError> {
+        jwt_keys::Entity::find()
+            .filter(jwt_keys::Column::RealmId.eq(realm_id))
+            .filter(next_key_filter())
+            .one(connection)
+            .await
+            .map_err(storage_error)
+    }
+
+    /// Makes a key active once the previous active key is rotated out or
+    /// revoked: the staged next key when there is one, keeping its kid, or a
+    /// new key of the realm's algorithm. Runs under the realm lock.
+    async fn install_active_key<C: ConnectionTrait>(
+        &self,
+        connection: &C,
+        realm_id: Uuid,
+        common_name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<jwt_keys::Model, JwtError> {
+        if let Some(staged) = self.staged_key(connection, realm_id).await? {
+            return jwt_keys::Entity::update(jwt_keys::ActiveModel {
+                id: Set(staged.id),
+                staged: Set(false),
+                ..Default::default()
+            })
+            .exec(connection)
+            .await
+            .map_err(storage_error);
+        }
+
+        let alg = self.algorithm_for_new_key(connection, realm_id).await?;
+        jwt_keys::Entity::insert(self.new_key(realm_id, common_name, alg, now)?)
+            .exec_with_returning(connection)
+            .await
+            .map_err(storage_error)
     }
 }
 
@@ -419,6 +474,31 @@ impl SigningKeyRepository for PostgresKeyStoreRepository {
         Ok(keys.iter().map(|key| signing_key_of(key, now)).collect())
     }
 
+    async fn stage_next_key(&self, realm_id: RealmId) -> Result<SigningKey, JwtError> {
+        let realm_id: Uuid = realm_id.into();
+        let now = Utc::now();
+
+        let transaction = self.db.begin().await.map_err(storage_error)?;
+        let realm = self.lock_realm(&transaction, realm_id).await?;
+
+        if let Some(staged) = self.staged_key(&transaction, realm_id).await? {
+            return Ok(signing_key_of(&staged, now));
+        }
+
+        let alg = self.algorithm_for_new_key(&transaction, realm_id).await?;
+        let mut new_key = self.new_key(realm_id, &realm.name, alg, now)?;
+        new_key.staged = Set(true);
+        let staged = jwt_keys::Entity::insert(new_key)
+            .exec_with_returning(&transaction)
+            .await
+            .map_err(storage_error)?;
+
+        transaction.commit().await.map_err(storage_error)?;
+        self.key_set_changed(realm_id);
+
+        Ok(signing_key_of(&staged, now))
+    }
+
     async fn rotate_key(
         &self,
         realm_id: RealmId,
@@ -442,11 +522,9 @@ impl SigningKeyRepository for PostgresKeyStoreRepository {
             .await
             .map_err(storage_error)?;
 
-        let alg = self.algorithm_for_new_key(&transaction, realm_id).await?;
-        let new_key = jwt_keys::Entity::insert(self.new_key(realm_id, &realm.name, alg, now)?)
-            .exec_with_returning(&transaction)
-            .await
-            .map_err(storage_error)?;
+        let new_key = self
+            .install_active_key(&transaction, realm_id, &realm.name, now)
+            .await?;
 
         transaction.commit().await.map_err(storage_error)?;
         self.key_set_changed(realm_id);
@@ -487,12 +565,9 @@ impl SigningKeyRepository for PostgresKeyStoreRepository {
         .await
         .map_err(storage_error)?;
 
-        if key.rotated_at.is_none() {
-            let alg = self.algorithm_for_new_key(&transaction, realm_id).await?;
-            jwt_keys::Entity::insert(self.new_key(realm_id, &realm.name, alg, now)?)
-                .exec_without_returning(&transaction)
-                .await
-                .map_err(storage_error)?;
+        if key.rotated_at.is_none() && !key.staged {
+            self.install_active_key(&transaction, realm_id, &realm.name, now)
+                .await?;
         }
 
         transaction.commit().await.map_err(storage_error)?;
@@ -814,7 +889,7 @@ mod tests {
     async fn active_count(pool: &sqlx::PgPool, realm_id: RealmId) -> i64 {
         sqlx::query_scalar(
             "SELECT count(*) FROM jwt_keys \
-             WHERE realm_id = $1 AND rotated_at IS NULL AND revoked_at IS NULL",
+             WHERE realm_id = $1 AND rotated_at IS NULL AND revoked_at IS NULL AND NOT staged",
         )
         .bind(Uuid::from(realm_id))
         .fetch_one(pool)
@@ -1252,5 +1327,238 @@ mod tests {
             .expect("read realm key");
 
         assert_eq!(key.alg, SigningAlgorithm::Rs256);
+    }
+
+    async fn next_count(pool: &sqlx::PgPool, realm_id: RealmId) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM jwt_keys \
+             WHERE realm_id = $1 AND staged AND revoked_at IS NULL",
+        )
+        .bind(Uuid::from(realm_id))
+        .fetch_one(pool)
+        .await
+        .expect("count staged keys")
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn staging_publishes_the_next_key_without_changing_what_signs() {
+        let fixture = setup().await;
+        let realm_id = insert_realm(&fixture.pool, "tenant-staged").await;
+        let active = fixture
+            .repository
+            .get_or_generate_key(realm_id)
+            .await
+            .expect("first key");
+
+        let staged = fixture
+            .repository
+            .stage_next_key(realm_id)
+            .await
+            .expect("stage");
+        let again = fixture
+            .repository
+            .stage_next_key(realm_id)
+            .await
+            .expect("stage again");
+
+        let set = fixture
+            .repository
+            .get_key_set(realm_id)
+            .await
+            .expect("key set");
+        let keys = fixture.repository.list_keys(realm_id).await.expect("list");
+
+        assert_eq!(staged.status, SigningKeyStatus::Next);
+        assert_eq!(again.kid, staged.kid, "staging twice returns the same key");
+        assert_eq!(set.active().id, active.id, "the active key still signs");
+        assert_eq!(published(&set), vec![active.id, staged.kid]);
+        assert_eq!(status_of(&keys, staged.kid), SigningKeyStatus::Next);
+        assert_eq!(active_count(&fixture.pool, realm_id).await, 1);
+        assert_eq!(next_count(&fixture.pool, realm_id).await, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_rotation_promotes_the_staged_key_and_keeps_its_kid() {
+        let fixture = setup().await;
+        let realm_id = insert_realm(&fixture.pool, "tenant-promoted").await;
+        let previous = fixture
+            .repository
+            .get_or_generate_key(realm_id)
+            .await
+            .expect("first key");
+        let staged = fixture
+            .repository
+            .stage_next_key(realm_id)
+            .await
+            .expect("stage");
+
+        let rotated = fixture
+            .repository
+            .rotate_key(realm_id, DAY)
+            .await
+            .expect("rotate");
+
+        let set = fixture
+            .repository
+            .get_key_set(realm_id)
+            .await
+            .expect("key set");
+        let keys = fixture.repository.list_keys(realm_id).await.expect("list");
+
+        assert_eq!(rotated.kid, staged.kid);
+        assert_eq!(rotated.status, SigningKeyStatus::Active);
+        assert_eq!(set.active().id, staged.kid);
+        assert!(set.next().is_none());
+        assert_eq!(published(&set), vec![staged.kid, previous.id]);
+        assert_eq!(status_of(&keys, previous.id), SigningKeyStatus::Passive);
+        assert_eq!(count_keys(&fixture.pool, realm_id).await, 2);
+        assert_eq!(next_count(&fixture.pool, realm_id).await, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn a_realm_moves_from_rs256_to_eddsa_by_staging_and_rotating() {
+        let fixture = setup().await;
+        let realm_id = insert_realm(&fixture.pool, "tenant-moving").await;
+        let rsa = fixture
+            .repository
+            .get_or_generate_key(realm_id)
+            .await
+            .expect("first key");
+        set_signing_algorithm(&fixture.pool, realm_id, "EdDSA").await;
+
+        let staged = fixture
+            .repository
+            .stage_next_key(realm_id)
+            .await
+            .expect("stage");
+        fixture
+            .repository
+            .rotate_key(realm_id, DAY)
+            .await
+            .expect("rotate");
+        let set = fixture
+            .repository
+            .get_key_set(realm_id)
+            .await
+            .expect("key set");
+
+        assert_eq!(rsa.alg, SigningAlgorithm::Rs256);
+        assert_eq!(staged.algorithm, "EdDSA");
+        assert_eq!(set.active().alg, SigningAlgorithm::EdDsa);
+        assert!(
+            set.verification_key(Some(&rsa.id.to_string()), Utc::now())
+                .is_some_and(|key| key.alg == SigningAlgorithm::Rs256),
+            "tokens signed by the RSA key keep verifying through the grace"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn revoking_the_staged_key_withdraws_it_and_leaves_the_active_one() {
+        let fixture = setup().await;
+        let realm_id = insert_realm(&fixture.pool, "tenant-unstaged").await;
+        let active = fixture
+            .repository
+            .get_or_generate_key(realm_id)
+            .await
+            .expect("first key");
+        let staged = fixture
+            .repository
+            .stage_next_key(realm_id)
+            .await
+            .expect("stage");
+
+        let revoked = fixture
+            .repository
+            .revoke_key(realm_id, staged.kid)
+            .await
+            .expect("revoke")
+            .expect("the key exists");
+        let set = fixture
+            .repository
+            .get_key_set(realm_id)
+            .await
+            .expect("key set");
+        let restaged = fixture
+            .repository
+            .stage_next_key(realm_id)
+            .await
+            .expect("stage a fresh key");
+
+        assert_eq!(revoked.status, SigningKeyStatus::Revoked);
+        assert_eq!(published(&set), vec![active.id]);
+        assert_ne!(
+            restaged.kid, staged.kid,
+            "a revoked key is never staged again"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn revoking_the_active_key_promotes_the_staged_one() {
+        let fixture = setup().await;
+        let realm_id = insert_realm(&fixture.pool, "tenant-compromised-staged").await;
+        let leaked = fixture
+            .repository
+            .get_or_generate_key(realm_id)
+            .await
+            .expect("first key");
+        let staged = fixture
+            .repository
+            .stage_next_key(realm_id)
+            .await
+            .expect("stage");
+
+        fixture
+            .repository
+            .revoke_key(realm_id, leaked.id)
+            .await
+            .expect("revoke")
+            .expect("the key exists");
+        let set = fixture
+            .repository
+            .get_key_set(realm_id)
+            .await
+            .expect("key set");
+
+        assert_eq!(set.active().id, staged.kid);
+        assert_eq!(published(&set), vec![staged.kid]);
+        assert_eq!(active_count(&fixture.pool, realm_id).await, 1);
+        assert_eq!(next_count(&fixture.pool, realm_id).await, 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-core -- --ignored"]
+    async fn concurrent_staging_leaves_exactly_one_next_key() {
+        let fixture = setup().await;
+        let realm_id = insert_realm(&fixture.pool, "tenant-staging-race").await;
+        fixture
+            .repository
+            .get_or_generate_key(realm_id)
+            .await
+            .expect("first key");
+
+        let stagings = (0..4).map(|_| {
+            let repository = fixture.repository.clone();
+            tokio::spawn(async move { repository.stage_next_key(realm_id).await })
+        });
+        let mut kids = Vec::new();
+        for staging in stagings {
+            kids.push(
+                staging
+                    .await
+                    .expect("the staging task ran")
+                    .expect("every staging succeeds")
+                    .kid,
+            );
+        }
+        kids.dedup();
+
+        assert_eq!(kids.len(), 1, "every caller got the same staged key");
+        assert_eq!(next_count(&fixture.pool, realm_id).await, 1);
+        assert_eq!(active_count(&fixture.pool, realm_id).await, 1);
     }
 }
