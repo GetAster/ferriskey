@@ -19,9 +19,9 @@ Aster runs FerrisKey as the engine of `aster-idp`, Aster's identity provider. Th
 
 Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c951` (rows 32–34). It was affected by upstream advisories GHSA-6rrv-6jqc-x2px, GHSA-8pcj-7r68-hcpr and GHSA-6764-7226-gjxj and failed `cargo deny`; release 19 replaced it.
 
-Deployed: `aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203` on `upgrade/ferriskey-v0.11.0`, rows 1–34 on upstream `v0.11.0`, live since 2026-12-03 about 14:05 UTC. See "Release 20 live".
+Deployed: `aster-ferriskey-v0.11.0-2` at `463eb475807894d3c78d69deb97d93bd7b908e70` on `upgrade/ferriskey-v0.11.0`, review fixes on upstream `v0.11.0`, live since 2026-12-03. See "Release 21 live".
 
-Published, awaiting deployment: `aster-ferriskey-v0.11.0-2` at `463eb475807894d3c78d69deb97d93bd7b908e70` on `upgrade/ferriskey-v0.11.0`. aster-idp deploys after its owner approves. See "Release 21 published".
+Previous: `aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203` on `upgrade/ferriskey-v0.11.0`, rows 1–34 on upstream `v0.11.0`, live from 2026-12-03 about 14:05 UTC. See "Release 20 live".
 
 Previous: `aster-ferriskey-v0.10.3-1` at `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`, live since 2026-12-03 09:46 UTC. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
 
@@ -643,3 +643,32 @@ Deployment waits for aster-idp's owner. Live checks aster-idp will run and repor
 - theme activation with the chooser off (provision-realm activates the theme on every deploy).
 
 aster-idp updates INTEGRATING.md §7 once it is live.
+
+### Release 21 live
+
+Live since 2026-12-03, after aster-idp's owner approved, deployed with:
+
+- aster-idp `7ad7ae0`, pinned to `aster-ferriskey-v0.11.0-2`;
+- console image `aster-ferriskey-v0.11.0-2-nginx1.31.9`, rebuilt from the tag;
+- portal_infra `ffa0e43`.
+
+The deploy was clean and applied no migration. provision-realm activated the Aster theme on realm `aster`, whose account chooser is off, without error: the release 20 deployment issue is fixed. Readiness returns 200.
+
+**Live checks**, using the public client `sec-public` and decoded ID tokens, all signed by the existing `aster` kid (RS256). The test accounts were deleted afterwards.
+
+| Sign-in | Request | `acr` | After refresh |
+|---|---|---|---|
+| Email link (new account) | none | `1` (`amr` `["otp"]`, method `email_link`) | `1` |
+| Passkey | essential `[2]` | `2` (`amr` `["pop","user","mfa"]`, method `passkey`, uv `true`) | `2` |
+| Passkey | essential `[phr]` | `phr` | `phr` |
+| Passkey | essential `[2, phr]` | `phr` | `phr` |
+| Passkey | essential `[phr, urn:example:unknown]` | `phr` | `phr` |
+| Passkey | none | `phr` | `phr` |
+| Email link, no passkey | essential `[2]` | no code: stopped at the passkey required-action screen | — |
+| Email link, no passkey | essential `[phr, urn:example:unknown]` | `error=unmet_authentication_requirements`, no code | — |
+
+- The last row is release 20's defect (a), fixed live.
+- The launcher journey by passkey passes.
+- aster-idp INTEGRATING.md §7 was updated in `7d8fa11`: a passkey yields `2` only for an essential request listing `2` and not `phr`; an essential request is met only with a requested value; unknown values are ignored; a refresh keeps the original `acr`.
+
+The two audit gaps remain open: no `user_created` event when an email link creates an account, and no credential event on passkey enrolment.
