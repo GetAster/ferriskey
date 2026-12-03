@@ -860,13 +860,28 @@ fn session_authentication(
     )
 }
 
-/// The login's proof as the code's tokens assert it. A passkey that answered
-/// an essential request not naming `phr` (for example `2`) asserts the value
-/// it answered with; the refresh lineage keeps it, so a refresh asserts the
-/// same `acr` as the code.
+/// The level a session reached: from its recorded factors, else, for a
+/// session opened before factors were recorded (release 19 and earlier), from
+/// the sign-in evidence it kept.
+fn session_level(session: &UserSession) -> Option<LevelOfAssurance> {
+    LevelOfAssurance::of(&session.authentication_factors).or_else(|| {
+        session
+            .auth_evidence
+            .as_ref()
+            .map(AuthenticationEvidence::level)
+    })
+}
+
+/// The login's proof as the code's tokens assert it, with the `acr` they
+/// assert recorded in it. The refresh lineage keeps that evidence, so a
+/// refresh asserts the same `acr` as the code: never a higher level the
+/// session reached since, nor a built-in name for a realm-defined one. A
+/// passkey that answered an essential request not naming `phr` (for example
+/// `2`) asserts the value it answered with.
 fn answered_evidence(
     auth_session: &AuthSession,
     acr_loa_map: &AcrLoaMap,
+    authentication: Option<&AuthenticationContext>,
 ) -> Option<AuthenticationEvidence> {
     let mut evidence = auth_session.auth_evidence.clone()?;
     if evidence.phishing_resistant()
@@ -883,6 +898,11 @@ fn answered_evidence(
     {
         evidence.asserted_acr = Some(answer);
     }
+    evidence.asserted_acr = ferriskey_domain::authentication::evidence::EmittedAuthentication::of(
+        authentication,
+        Some(&evidence),
+    )
+    .acr;
     Some(evidence)
 }
 
@@ -3316,10 +3336,9 @@ where
         // An essential `acr` is met or the request fails (OIDC Core 5.5.1.1):
         // the session may have re-authenticated with fewer factors since.
         if auth_session.acr_essential
-            && !auth_session.acr_request().is_satisfied_by(
-                &realm_settings.acr_loa_map,
-                LevelOfAssurance::of(&user_session.authentication_factors),
-            )
+            && !auth_session
+                .acr_request()
+                .is_satisfied_by(&realm_settings.acr_loa_map, session_level(&user_session))
         {
             warn!(
                 user_id = %user_id,
@@ -3330,6 +3349,11 @@ where
         }
         self.enforce_authentication_requirements(auth_session, user.id)
             .await?;
+        let authentication = AuthenticationContext::resolve(
+            &user_session.authentication_factors,
+            &realm_settings.acr_loa_map,
+            &auth_session.acr_request(),
+        );
 
         let refresh_row = if certificate_thumbprint.is_some() {
             RefreshRow::Withhold
@@ -3359,12 +3383,12 @@ where
                     nonce: auth_session.nonce.clone(),
                     session_id: Some(user_session.id),
                     auth_time: Some(user_session.authenticated_at.timestamp()),
-                    authentication: AuthenticationContext::resolve(
-                        &user_session.authentication_factors,
+                    authentication: authentication.clone(),
+                    auth_evidence: answered_evidence(
+                        auth_session,
                         &realm_settings.acr_loa_map,
-                        &auth_session.acr_request(),
+                        authentication.as_ref(),
                     ),
-                    auth_evidence: answered_evidence(auth_session, &realm_settings.acr_loa_map),
                     resource,
                     certificate_thumbprint: certificate_thumbprint.clone(),
                 },
@@ -5323,7 +5347,7 @@ where
         let acr_loa_map = realm_settings
             .as_ref()
             .map_or(&default_acr_loa_map, |settings| &settings.acr_loa_map);
-        let session_level = LevelOfAssurance::of(&session.get().authentication_factors);
+        let session_level = session_level(session.get());
         if !acr_request.is_satisfied_by(acr_loa_map, session_level) {
             info!(
                 session_id = %session.get().id,

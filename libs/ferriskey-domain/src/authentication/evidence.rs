@@ -9,10 +9,12 @@ pub struct AuthenticationEvidence {
     pub method: AuthenticationProof,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub otp_verified: bool,
-    /// The `acr` a passkey proof answered an essential request with, when
-    /// that request did not name `phr` (for example `2`). Set when the code
-    /// is exchanged and kept with the refresh lineage, so a refresh asserts
-    /// what the code asserted. `None` means a passkey asserts `phr`.
+    /// The `acr` the code's tokens asserted, recorded when the code is
+    /// exchanged and kept with the refresh lineage, so a refresh asserts what
+    /// the code asserted. For a passkey that answered an essential request not
+    /// naming `phr` it is the requested value (for example `2`). `None` (a
+    /// session, or a refresh row from before release 21) falls back to `phr`
+    /// for a passkey and to the session's level otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asserted_acr: Option<String>,
 }
@@ -109,7 +111,8 @@ impl AuthenticationEvidence {
 /// The `acr`, `amr` and `aster_auth` a token carries. The server-observed
 /// evidence decides `amr` and `aster_auth` (the published per-method shapes)
 /// and names a passkey `phr`; otherwise `acr` is the level upstream's factor
-/// tracking reached.
+/// tracking reached. An `acr` recorded in the evidence at the code exchange
+/// (`asserted_acr`) wins, so a refresh repeats the code's.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EmittedAuthentication {
     pub acr: Option<String>,
@@ -146,13 +149,19 @@ impl EmittedAuthentication {
         } else {
             use crate::authentication::assurance::LevelOfAssurance;
             let proven = evidence.level();
-            context_acr.map(|acr| match acr.as_str() {
-                PHISHING_RESISTANT_ACR | "2" if proven < LevelOfAssurance::MultiFactor => {
-                    LevelOfAssurance::SingleFactor.acr().to_string()
-                }
-                PHISHING_RESISTANT_ACR => LevelOfAssurance::MultiFactor.acr().to_string(),
-                _ => acr,
-            })
+            // The code's `acr`, recorded at the exchange, else the session's
+            // level; either is capped at what the proof reached.
+            evidence
+                .asserted_acr
+                .clone()
+                .or(context_acr)
+                .map(|acr| match acr.as_str() {
+                    PHISHING_RESISTANT_ACR | "2" if proven < LevelOfAssurance::MultiFactor => {
+                        LevelOfAssurance::SingleFactor.acr().to_string()
+                    }
+                    PHISHING_RESISTANT_ACR => LevelOfAssurance::MultiFactor.acr().to_string(),
+                    _ => acr,
+                })
         };
 
         Self {
@@ -639,6 +648,24 @@ mod tests {
         assert!(essential(&["phr", "1"]).satisfied(Some(&password), 0, &map()));
         // No `phr` listed, no evidence (a registration): the level check decides.
         assert!(essential(&["1"]).satisfied(None, 0, &map()));
+    }
+
+    #[test]
+    fn a_recorded_acr_wins_over_the_session_level_and_stays_capped() {
+        use crate::authentication::assurance::AuthenticationContext;
+        let context = AuthenticationContext {
+            acr: "2".to_string(),
+            amr: vec!["pwd", "otp", "mfa"],
+        };
+        let mut password_and_otp = AuthenticationEvidence::new(AuthenticationProof::Password);
+        password_and_otp.otp_verified = true;
+        password_and_otp.asserted_acr = Some("1".to_string());
+        let emitted = EmittedAuthentication::of(Some(&context), Some(&password_and_otp));
+        assert_eq!(emitted.acr.as_deref(), Some("1"));
+        let mut email = AuthenticationEvidence::new(AuthenticationProof::EmailLink);
+        email.asserted_acr = Some("2".to_string());
+        let emitted = EmittedAuthentication::of(Some(&context), Some(&email));
+        assert_eq!(emitted.acr.as_deref(), Some("1"));
     }
 
     #[test]
