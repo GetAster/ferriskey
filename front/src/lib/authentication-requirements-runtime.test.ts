@@ -12,6 +12,8 @@ function load(
   const js = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
+  // The transpiled module is loaded untyped; its exports are called as the source declares them.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const module = { exports: {} as Record<string, (...args: any[]) => any> }
   const require = (name: string) => {
     if (!(name in imports)) throw new Error(`Unexpected import ${name}`)
@@ -68,7 +70,8 @@ test('a one-use login action returning step-up is never refreshed or replayed', 
       url: new URL('https://idp.example/api/realms/aster/login-actions/verify-magic-link'),
       method: 'get',
     }),
-    (error: any) => error.status === 401 && error.data.reason === 'passkey_authentication_required'
+    (error: { status?: number; data?: { reason?: string } }) =>
+      error.status === 401 && error.data?.reason === 'passkey_authentication_required'
   )
   assert.equal(calls, 1)
   assert.equal(refreshes, 0)

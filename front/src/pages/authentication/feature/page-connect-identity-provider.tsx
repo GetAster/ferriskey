@@ -3,11 +3,10 @@ import { useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { Mail, CheckCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
 import { apiErrorMessage } from '@/lib/api-error'
+import AuthShell from '../components/auth-shell'
 import { AUTH_NAMESPACE } from '../constants'
 import { declineProviderLink, providerDisplayName } from '../utils/provider-link-confirmation'
-import '../ui/page-login.css'
 
 export default function PageConnectIdentityProvider() {
   const { realm_name } = useParams()
@@ -39,50 +38,43 @@ export default function PageConnectIdentityProvider() {
   }
 
   return (
-    <div className="login-shell relative flex min-h-svh items-center justify-center px-6 py-10">
-      <Card className="login-card relative z-10 w-full max-w-md overflow-hidden border p-0 shadow-sm">
-        <CardContent className="flex flex-col items-center gap-6 p-8 text-center md:p-10">
-          {closed ? (
-            <CheckCircle className="h-10 w-10" aria-hidden="true" />
-          ) : (
-            <Mail className="h-10 w-10" aria-hidden="true" />
-          )}
-          <div className="space-y-3" aria-live="polite">
-            <h1 className="text-2xl font-semibold tracking-tight">
-              {t(closed ? 'connect_provider.closed_title' : 'connect_provider.title')}
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              {closed
-                ? t('connect_provider.closed_description')
-                : t('connect_provider.description', { provider })}
+    <AuthShell
+      title={t(closed ? 'connect_provider.closed_title' : 'connect_provider.title')}
+      description={
+        closed
+          ? t('connect_provider.closed_description')
+          : t('connect_provider.description', { provider })
+      }
+    >
+      <div className='flex flex-col items-center gap-6 text-center' aria-live='polite'>
+        {closed ? (
+          <CheckCircle className='h-10 w-10' aria-hidden='true' />
+        ) : (
+          <Mail className='h-10 w-10' aria-hidden='true' />
+        )}
+        {!closed && (
+          <div className='space-y-3'>
+            <p className='text-sm text-muted-foreground'>{t('connect_provider.browser_hint')}</p>
+            <p className='text-sm text-muted-foreground'>
+              {t('connect_provider.confirmation_hint')}
             </p>
-            {!closed && (
-              <>
-                <p className="text-sm text-muted-foreground">
-                  {t('connect_provider.browser_hint')}
-                </p>
-                <p className="text-sm text-muted-foreground">
-                  {t('connect_provider.confirmation_hint')}
-                </p>
-              </>
-            )}
           </div>
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
-          {!closed && (
-            <Button
-              variant="outline"
-              onClick={() => void decline()}
-              disabled={isDeclining || !realm_name}
-            >
-              {t(isDeclining ? 'connect_provider.declining' : 'connect_provider.decline')}
-            </Button>
-          )}
-        </CardContent>
-      </Card>
-    </div>
+        )}
+        {error && (
+          <p role='alert' className='text-sm text-destructive'>
+            {error}
+          </p>
+        )}
+        {!closed && (
+          <Button
+            variant='outline'
+            onClick={() => void decline()}
+            disabled={isDeclining || !realm_name}
+          >
+            {t(isDeclining ? 'connect_provider.declining' : 'connect_provider.decline')}
+          </Button>
+        )}
+      </div>
+    </AuthShell>
   )
 }

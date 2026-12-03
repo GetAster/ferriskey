@@ -105,8 +105,8 @@ export default function PageLoginFeature() {
 
   if (passkeyRequired) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 p-6 text-center">
-        <h1 className="text-2xl font-semibold">{t('step_up.title')}</h1>
+      <div className='flex min-h-screen flex-col items-center justify-center gap-4 p-6 text-center'>
+        <h1 className='text-2xl font-semibold'>{t('step_up.title')}</h1>
         <p>{t('step_up.description')}</p>
         <p>{t('step_up.expired_hint')}</p>
         <Button onClick={onPasskeyLogin} disabled={isPasskeyLoading}>

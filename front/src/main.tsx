@@ -40,7 +40,7 @@ const render = (
       {!DISABLE_REACT_QUERY_DEVTOOLS && <ReactQueryDevtools initialIsOpen={false} />}
 
       <BrowserRouter>
-        <ThemeProvider defaultTheme="dark" storageKey="ferriskey-ui-theme">
+        <ThemeProvider defaultTheme='dark' storageKey='ferriskey-ui-theme'>
           <App />
         </ThemeProvider>
       </BrowserRouter>
