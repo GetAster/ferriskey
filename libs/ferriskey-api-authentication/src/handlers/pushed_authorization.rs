@@ -193,6 +193,7 @@ pub async fn push_authorization_request(
 
     let parameters = authorization_parameters(form)?;
     let client_id = presented.client_id;
+    let certificate_bound = state.is_certificate_bound(&realm_name, &client_id);
 
     let response = state
         .service
@@ -204,6 +205,7 @@ pub async fn push_authorization_request(
             ip_address: context.ip_address,
             user_agent: context.user_agent,
             issuer: Some(issuer),
+            certificate_bound,
         })
         .await
         .map_err(|error| {

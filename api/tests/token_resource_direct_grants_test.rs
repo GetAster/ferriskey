@@ -199,6 +199,56 @@ mod certificate_bound {
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(part).expect("base64")).expect("json")
     }
 
+    /// A pushed request carries no `cnf_x5t_s256`, so `/auth` could never
+    /// complete it for a listed client: the push itself is refused.
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn a_listed_client_cannot_push_an_authorization_request() {
+        let app = app();
+        rt().block_on(async {
+            app.set_allowed_resources(&[ALLOWED]).await;
+            let bound = app.client(ClientSpec::public()).await;
+            let ordinary = app.client(ClientSpec::public()).await;
+            let server = server_binding(app, &bound.client_id);
+            let push = |client_id: String| {
+                let server = &server;
+                async move {
+                    server
+                        .post(&app.oidc("ext/par/request"))
+                        .form(&[
+                            ("client_id", client_id.as_str()),
+                            ("response_type", "code"),
+                            ("redirect_uri", CALLBACK),
+                            ("scope", "openid"),
+                            ("code_challenge", CHALLENGE),
+                            ("code_challenge_method", "S256"),
+                            ("resource", ALLOWED),
+                        ])
+                        .await
+                }
+            };
+
+            let refused = push(bound.client_id.clone()).await;
+            assert!(
+                refused.status_code().is_client_error(),
+                "{}",
+                refused.text()
+            );
+            assert_eq!(refused.json::<Value>()["error"], "unauthorized_client");
+            let stored: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pushed_authorization_requests WHERE client_id = $1",
+            )
+            .bind(bound.id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+            assert_eq!(stored, 0, "no request_uri is stored for a refused push");
+
+            let accepted = push(ordinary.client_id.clone()).await;
+            assert_eq!(accepted.status_code(), 201, "{}", accepted.text());
+        });
+    }
+
     #[test]
     #[ignore = "requires PostgreSQL"]
     fn a_listed_client_gets_a_short_access_token_bound_to_the_certificate_it_named() {

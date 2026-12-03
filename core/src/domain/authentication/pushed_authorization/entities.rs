@@ -117,6 +117,10 @@ pub struct PushAuthorizationRequestInput {
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
     pub issuer: Option<String>,
+    /// The client is listed in CERTIFICATE_BOUND_CLIENTS. A pushed request
+    /// carries no `cnf_x5t_s256`, so `/auth` could never honour it: refused
+    /// here rather than after a `request_uri` was handed out.
+    pub certificate_bound: bool,
 }
 
 /// The PAR endpoint response (RFC 9126 §2.2).

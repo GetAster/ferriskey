@@ -1179,6 +1179,14 @@ impl ApplicationService {
                 ClientGrant::PushedAuthorization,
             )
             .await?;
+        // After client authentication, so an unauthenticated caller learns
+        // nothing about which clients are certificate-bound.
+        if input.certificate_bound {
+            tracing::warn!(client_id = %input.client_id, "Refused a pushed authorization request from a certificate-bound client");
+            return Err(CoreError::UnauthorizedClient(
+                "This client's access tokens are certificate-bound: send cnf_x5t_s256 to the authorization endpoint instead of pushing the request.".into(),
+            ));
+        }
 
         let auth_input = AuthInput {
             client_id: client.client_id.clone(),
@@ -1200,8 +1208,7 @@ impl ApplicationService {
             acr_essential: false,
             pushed: true,
             auth_requirements: None,
-            // Validated again at `/auth`, where a certificate-bound client is
-            // refused: a pushed request carries no `cnf_x5t_s256`.
+            // A certificate-bound client was refused above.
             certificate_thumbprint: None,
             certificate_bound: false,
         };
