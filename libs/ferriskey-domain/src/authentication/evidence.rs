@@ -277,8 +277,18 @@ impl AuthenticationRequirements {
         now: i64,
         map: &crate::authentication::assurance::AcrLoaMap,
     ) -> bool {
+        use crate::authentication::assurance::PHISHING_RESISTANT_ACR;
+        // The `phr` gate only: an essential request listing `phr` beside no
+        // other value the realm knows needs a passkey, whatever else it lists.
+        // Every other essential value is checked against the session's factors
+        // where the code is issued and exchanged (`AcrRequest::is_satisfied_by`),
+        // and a request naming no known value is refused at authorization.
         if let Some(values) = &self.essential_acr
-            && essential_acr_answer(values, map, evidence).is_none()
+            && values.iter().any(|v| v == PHISHING_RESISTANT_ACR)
+            && !evidence.is_some_and(AuthenticationEvidence::phishing_resistant)
+            && !values
+                .iter()
+                .any(|v| v != PHISHING_RESISTANT_ACR && map.level_of(v).is_some())
         {
             return false;
         }
@@ -383,8 +393,9 @@ mod tests {
             0,
         )
         .unwrap();
-        // Point 3 of aster-idp's rule: no value the realm knows means unmet.
-        assert!(!req.satisfied(Some(&passkey(true)), 100, &map()));
+        // No `phr` listed: not this gate's to refuse. A request naming no value
+        // the realm knows is refused at the authorization endpoint.
+        assert!(req.satisfied(Some(&passkey(true)), 100, &map()));
         let only_phr = AuthenticationRequirements::parse(
             Some(r#"{"id_token":{"acr":{"essential":true,"values":["phr"]}}}"#),
             None,
@@ -611,7 +622,6 @@ mod tests {
     #[test]
     fn an_email_link_never_answers_level_two() {
         let email = AuthenticationEvidence::new(AuthenticationProof::EmailLink);
-        assert!(!essential(&["2"]).satisfied(Some(&email), 0, &map()));
         assert_eq!(answer(&["2"], &email), None);
         assert_eq!(answer(&["2", "1"], &email).as_deref(), Some("1"));
         let mut email_and_otp = email.clone();
@@ -622,7 +632,13 @@ mod tests {
     #[test]
     fn no_known_value_left_is_unmet() {
         assert_eq!(answer(&["urn:example:unknown"], &passkey(true)), None);
-        assert!(!essential(&["urn:example:unknown"]).satisfied(Some(&passkey(true)), 0, &map()));
+        let password = AuthenticationEvidence::new(AuthenticationProof::Password);
+        assert!(!essential(&["urn:example:unknown", "phr"]).satisfied(Some(&password), 0, &map()));
+        assert!(!essential(&["phr"]).satisfied(None, 0, &map()));
+        // `phr` beside a value the realm knows leaves that value to the level check.
+        assert!(essential(&["phr", "1"]).satisfied(Some(&password), 0, &map()));
+        // No `phr` listed, no evidence (a registration): the level check decides.
+        assert!(essential(&["1"]).satisfied(None, 0, &map()));
     }
 
     #[test]
