@@ -21,7 +21,7 @@ Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c
 
 Deployed: `aster-ferriskey-v0.11.0-2` at `463eb475807894d3c78d69deb97d93bd7b908e70` on `upgrade/ferriskey-v0.11.0`, review fixes on upstream `v0.11.0`, live since 2026-12-03. See "Release 21 live".
 
-Candidate: release 22 at `e7e47bbf67d061857f4ceb548b612be3d15d4f0c` on `upgrade/ferriskey-v0.11.0`, with aster-idp for its gate, not tagged. See "Release 22 candidate".
+Published, awaiting deployment: `aster-ferriskey-v0.11.0-3` at `e7e47bbf67d061857f4ceb548b612be3d15d4f0c` on `upgrade/ferriskey-v0.11.0`. aster-idp deploys after its owner approves. See "Release 22 published".
 
 Previous: `aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203` on `upgrade/ferriskey-v0.11.0`, rows 1–34 on upstream `v0.11.0`, live from 2026-12-03 about 14:05 UTC. See "Release 20 live".
 
@@ -677,7 +677,7 @@ The two audit gaps remain open: no `user_created` event when an email link creat
 
 ## Release 22 candidate: the two audit gaps — 2026-12-03
 
-The branch is `upgrade/ferriskey-v0.11.0` at `e7e47bbf`, pushed to Forge, not tagged. Two commits close the audit gaps aster-idp found after release 19. No migration changes. The console changes (a new event label), so its image is rebuilt from the tag.
+The branch is `upgrade/ferriskey-v0.11.0` at `e7e47bbf`, pushed to Forge. Two commits close the audit gaps aster-idp found after release 19. No migration changes. The console changes (a new event label), so its image is rebuilt from the tag.
 
 - `e5e41c04`:
   - **`user_created` outside registration.** Three self-service paths created accounts with no `user_created` event and no `user.created` webhook: an email-link sign-up, a provider sign-up confirmed by email, and a trusted provider sign-up (the last was not in the ledger). They now record both, with the account as the actor, as registration does.
@@ -712,3 +712,20 @@ ferriskey-codex also reviewed release 21 end to end in this pass (`1c76e466..e5e
 - At `e7e47bbf`, the affected binaries were rerun and passed: passkey enrolment, account security, passkey sign-in, trident cross-realm, the four broker binaries and `sso_session_test`, plus the core trident, broker, passkey and WebAuthn unit tests.
 - Clippy is clean on the fork's code. The generated `client` crate, unchanged since before release 20, has about 190 Clippy warnings; the earlier "Clippy clean" claims came from cached builds that did not re-lint it.
 - Frontend: lint has 0 errors, the type check and build pass, and all 294 tests pass.
+
+### Release 22 published
+
+`aster-ferriskey-v0.11.0-3` at `e7e47bbf67d061857f4ceb548b612be3d15d4f0c`, tagged after aster-idp's gate passed (2026-12-03):
+
+- **Exact-pin gate.** `ferriskey-api` and `ferriskey-core` pinned to the revision; a targeted `cargo update` moved only the fork crates.
+  - All-features tests passed against PostgreSQL 16: 170 passed, none failed, the same count as release 21.
+  - Clippy with `-D warnings` is clean.
+  - `cargo audit` reports the same advisories as the release 21 lock, none new.
+  - aster-idp implements neither `MagicLinkRepository` nor `LoginAdmissionPort`, so the trait changes do not affect it.
+- **No dry run.** No migration changed, so startup applies nothing.
+
+Deployment waits for aster-idp's owner, and the console image is rebuilt from the tag. Live checks aster-idp will run and report:
+
+- an email-link sign-up records one `user_created` (and `user.created` if subscribed);
+- enrolling a passkey at sign-in records one `credential_created` with `via` `sign_in`, and adding one from the account page one with `via` `account`;
+- a federated first sign-in records `user_created`, if a test provider account is available.
