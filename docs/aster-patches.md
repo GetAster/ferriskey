@@ -21,7 +21,7 @@ Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c
 
 Deployed: `aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203` on `upgrade/ferriskey-v0.11.0`, rows 1–34 on upstream `v0.11.0`, live since 2026-12-03 about 14:05 UTC. See "Release 20 live".
 
-Candidate: release 21 at `463eb475807894d3c78d69deb97d93bd7b908e70` on `upgrade/ferriskey-v0.11.0`, with aster-idp for its gate, not tagged. See "Release 21 candidate".
+Published, awaiting deployment: `aster-ferriskey-v0.11.0-2` at `463eb475807894d3c78d69deb97d93bd7b908e70` on `upgrade/ferriskey-v0.11.0`. aster-idp deploys after its owner approves. See "Release 21 published".
 
 Previous: `aster-ferriskey-v0.10.3-1` at `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`, live since 2026-12-03 09:46 UTC. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
 
@@ -578,7 +578,7 @@ The two audit gaps remain open: no `user_created` event when an email link creat
 
 ## Release 21 candidate: review fixes on `v0.11.0` — 2026-12-03
 
-ferriskey-codex reviewed release 20 (`v0.11.0..1c76e466`) over ax and found four defects. Each fix was then reviewed again, twice, and this round's own findings fixed. aster-idp agreed the `acr` rule before the work started. The branch is `upgrade/ferriskey-v0.11.0` at `463eb475`, pushed to Forge, not tagged. Release 21 changes no up migration, no frontend code and no lockfile, so production applies no migration and the console image stays.
+ferriskey-codex reviewed release 20 (`v0.11.0..1c76e466`) over ax and found four defects. Each fix was then reviewed again, twice, and this round's own findings fixed. aster-idp agreed the `acr` rule before the work started. The branch is `upgrade/ferriskey-v0.11.0` at `463eb475`, pushed to Forge. Release 21 changes no up migration, no frontend code and no lockfile, so production applies no migration and the console image stays.
 
 **aster-idp's `acr` rule** (agreed 2026-12-03):
 
@@ -625,3 +625,21 @@ aster-idp will update INTEGRATING.md §7 when release 21 ships: a passkey yields
 - `sh/rust-tests.sh` with `--include-ignored`: 161 binaries passed. A PostgreSQL server process segfaulted during a `CREATE TABLE` in an existing migration while test schemas were built in parallel, the only crash in the container's life. The ten API binaries running then failed to connect, and passed when rerun alone. Together: 171 binaries, 2,503 tests, none failed. Skipped as before: sso_08, sso_11 and `creates_client_with_realm_default_scopes_assigned`.
 - The core library binary passed alone: 1,546 tests, none failed.
 - All-target, all-feature Clippy is clean, and formatting is clean.
+
+### Release 21 published
+
+`aster-ferriskey-v0.11.0-2` at `463eb475807894d3c78d69deb97d93bd7b908e70`, tagged after aster-idp's gate passed (2026-12-03):
+
+- **Exact-pin gate.** aster-idp `main` `7adf98c`, with `ferriskey-api` and `ferriskey-core` pinned to the revision. A targeted `cargo update` moved only the fork crates.
+  - All-features tests passed against a fresh PostgreSQL 16 on linbox: 170 passed, none failed.
+  - Clippy with `-D warnings` is clean.
+- **Dry run not repeated.** The 159 up migrations are byte-identical between `1c76e466` and `463eb475`; only two down files changed. Production's `_sqlx_migrations` holds exactly those 159 rows, all successful, latest `20261203120000`. Startup applies nothing, and sqlx validates the checksums release 20 passed.
+
+Deployment waits for aster-idp's owner. Live checks aster-idp will run and report:
+
+- a passkey with essential `acr` `[2]` gives `2`, and `2` after refresh;
+- a passkey with essential `[phr]`, and a voluntary passkey sign-in, still give `phr`;
+- an email link with essential `[2]` gets no code;
+- theme activation with the chooser off (provision-realm activates the theme on every deploy).
+
+aster-idp updates INTEGRATING.md §7 once it is live.
