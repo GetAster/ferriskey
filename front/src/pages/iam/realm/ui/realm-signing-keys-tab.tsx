@@ -23,9 +23,10 @@ type SigningKeyStatus = Schemas.SigningKeyStatus
 
 const SHORT_KID_LENGTH = 8
 
-const STATUS_ORDER: SigningKeyStatus[] = ['active', 'passive', 'retired', 'revoked']
+const STATUS_ORDER: SigningKeyStatus[] = ['next', 'active', 'passive', 'retired', 'revoked']
 
 const STATUS_TONES: Record<SigningKeyStatus, PillTone> = {
+  next: 'neutral',
   active: 'success',
   passive: 'amber',
   retired: 'neutral',

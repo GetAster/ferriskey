@@ -241,6 +241,9 @@ keys:
     none: '-'
     copy_kid: Copier l'ID de clé {{kid}}
   status:
+    next:
+      label: Suivante
+      description: Préparée et publiée pour que les vérificateurs la récupèrent ; ne signe rien avant la rotation.
     active:
       label: Active
       description: Signe les nouveaux jetons de ce realm.

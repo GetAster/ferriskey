@@ -244,6 +244,9 @@ keys:
     none: '-'
     copy_kid: '复制密钥 ID {{kid}}'
   status:
+    next:
+      label: 下一个
+      description: 已预置并发布，供验证方提前获取；轮换生效前不签发任何令牌。
     active:
       label: 活跃
       description: 为此域新签发的令牌签名。

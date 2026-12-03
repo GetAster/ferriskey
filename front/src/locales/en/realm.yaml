@@ -232,6 +232,9 @@ keys:
     none: '-'
     copy_kid: Copy key ID {{kid}}
   status:
+    next:
+      label: Next
+      description: Staged and published so verifiers can fetch it; signs nothing until it is rotated in.
     active:
       label: Active
       description: Signs the new tokens of this realm.
