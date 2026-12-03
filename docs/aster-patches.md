@@ -19,6 +19,8 @@ Aster runs FerrisKey as the engine of `aster-idp`, Aster's identity provider. Th
 
 Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c951` (rows 32–34). It was affected by upstream advisories GHSA-6rrv-6jqc-x2px, GHSA-8pcj-7r68-hcpr and GHSA-6764-7226-gjxj and failed `cargo deny`; release 19 replaced it.
 
+Published: `aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203` on `upgrade/ferriskey-v0.11.0`, rows 1–34 on upstream `v0.11.0`; deployment pending with aster-idp. See "Release 20 published".
+
 Deployed: `aster-ferriskey-v0.10.3-1` at `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`, live since 2026-12-03 09:46 UTC. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
 
 The paragraphs below are the history of earlier releases on the `v0.10.2` line.
@@ -509,4 +511,26 @@ Validation at `1c76e466`, against PostgreSQL:
 - All-target, all-feature Clippy is clean, and `cargo deny` is clean.
 - Frontend: lint has 0 errors, the type check and build pass, and all 294 tests pass.
 
-Next: aster-idp's exact-pin gate and a dry run of the migrations against a copy of the production database on linbox, then tag `aster-ferriskey-v0.11.0-1`.
+### Release 20 published
+
+`aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203`, tagged after aster-idp reported both checks passed (2026-12-03):
+
+- **Exact-pin gate.** aster-idp `main` `4820ab2`, with `ferriskey-api` and `ferriskey-core` pinned to the revision.
+  - All-features tests passed against PostgreSQL 16 on linbox: 170 passed, none failed.
+  - Clippy with `-D warnings` is clean.
+  - `cargo audit` reports the same advisories as the deployed lock.
+  - The lock update also moved `sha2` to 0.11.3, `mrml` 4→6, `password-hash` 0.5→0.6.1 and `utoipa` 5→6.
+  - aster-idp matches on no `UnmetAuthenticationRequirements` variant and makes no PAR requests, so the rename and the PAR limit do not affect it.
+- **Production-copy dry run.** The production database was copied into a disposable PostgreSQL 16 container. The fork's `build()` ran its migrations with production settings.
+  - The 148 applied migration rows are unchanged, and the 11 new ones applied.
+  - The 7 signing keys are identical, including their key material: still active, none staged.
+  - Every realm's JWKS serves its existing `kid`. Discovery lists `acr_values_supported` `["1","2","phr"]`.
+  - A password grant was signed with the existing master `kid`, so the encrypted private key still decrypts after the migration.
+
+Deployment and the live checks are with aster-idp:
+
+- a passkey sign-in still gives `acr` `phr` and `amr` `[pop,user,mfa]`;
+- the `acr` an email-link sign-in now carries;
+- INTEGRATING.md §7 to be updated for `acr` `1`.
+
+Forge now refuses anonymous Git, so a host gate outside Docker needs a credential helper.
