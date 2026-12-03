@@ -21,6 +21,8 @@ Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c
 
 Deployed: `aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203` on `upgrade/ferriskey-v0.11.0`, rows 1–34 on upstream `v0.11.0`, live since 2026-12-03 about 14:05 UTC. See "Release 20 live".
 
+Candidate: release 21 at `463eb475807894d3c78d69deb97d93bd7b908e70` on `upgrade/ferriskey-v0.11.0`, with aster-idp for its gate, not tagged. See "Release 21 candidate".
+
 Previous: `aster-ferriskey-v0.10.3-1` at `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`, live since 2026-12-03 09:46 UTC. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
 
 The paragraphs below are the history of earlier releases on the `v0.10.2` line.
@@ -573,3 +575,53 @@ Readiness and discovery return 200.
 - aster-idp INTEGRATING.md §7 was updated in `7adf98c`.
 
 The two audit gaps remain open: no `user_created` event when an email link creates an account, and no credential event on passkey enrolment.
+
+## Release 21 candidate: review fixes on `v0.11.0` — 2026-12-03
+
+ferriskey-codex reviewed release 20 (`v0.11.0..1c76e466`) over ax and found four defects. Each fix was then reviewed again, twice, and this round's own findings fixed. aster-idp agreed the `acr` rule before the work started. The branch is `upgrade/ferriskey-v0.11.0` at `463eb475`, pushed to Forge, not tagged. Release 21 changes no up migration, no frontend code and no lockfile, so production applies no migration and the console image stays.
+
+**aster-idp's `acr` rule** (agreed 2026-12-03):
+
+1. An essential request listing `phr`, in any position, gets `phr` from a passkey.
+2. An essential request not listing `phr` gets, from a passkey, the requested value it meets (for example `2`). `amr` and `aster_auth` still show the passkey.
+3. Unknown values are ignored. With no known value left the request is unmet, so `[phr, unknown]` needs a passkey, as in release 19.
+4. The same rule applies on SSO continuation, and a refresh keeps the code's `acr` and never raises it.
+5. Voluntary `acr_values`, or no request: unchanged (passkey `phr`, email link `1`, federated `1`).
+6. Only a passkey ever gives `phr`, and an email link never gives `2`.
+
+aster-idp will update INTEGRATING.md §7 when release 21 ships: a passkey yields `2` only for an essential request for `2` that does not list `phr`. aster-idp's owner approved only the release 20 deploy, so aster-idp asks again before deploying release 21.
+
+**Commits:**
+
+- `e88e592c`: a realm with the account chooser off no longer needs its page to activate a theme (the release 20 deployment issue).
+- `a9abbc2c`, `9b666624`, `6a845852`, `463eb475`: the `acr` rule.
+  - `essential_acr_answer` picks the answer. A passkey always answers `phr` when listed; otherwise the most preferred requested value the proof reaches.
+  - `AuthenticationRequirements::satisfied` keeps only the `phr` gate: an essential request listing `phr` beside no other known value needs a phishing-resistant proof. Every other value stays with upstream's factor check (`AcrRequest::is_satisfied_by`), and authorization refuses a request with no known value. (`a9abbc2c` had judged every value from the evidence, which refused an essential `1` after registration; `9b666624` narrowed it.)
+  - The code exchange records the `acr` its tokens assert in the evidence (`asserted_acr`), for every method. The refresh row keeps it, and `EmittedAuthentication` prefers it, still capped by the proof. Release 20 refreshed a password-and-OTP code answered `1` to `2`.
+  - A passkey without user verification counts as level 1. Both passkey sign-in paths require user verification, so this only guards stored or supplied evidence.
+  - A session opened before release 20 recorded factors carries only its proof. The SSO and code-exchange level checks fall back to that proof's level, and the tokens assert it. Release 20 sent such a passkey session asked for `[phr, 2]` to sign in again.
+- `385e3188`, `368bbc09`, `463eb475`: rollback. Only down files changed; sqlx checksums up migrations.
+  - `20261203120000`'s down no longer fails when a realm has a live staged key beside its active key, or a revoked staged key.
+  - Upstream's `20261031181100` down rebuilt one key per realm, which an active plus a staged key violates, and moved retired keys out of `jwt_keys`, although release 19 verifies their tokens until `verify_until`. It now deletes revoked keys, keeps retired ones and rebuilds release 19's indexes. It no longer creates `jwt_keys_revoked`, which no up migration removes.
+  - Checked on PostgreSQL: all eleven v0.11 down migrations with an active, a retired, a live staged and a revoked staged key. Every key keeps its release 19 state, the revoked one is deleted, and `jwt_keys` matches a fresh release 19 schema. Applying the eleven again restores the keys' states and leaves no extra table. The previous files fail.
+- `59e6328a`: a certificate-bound client's pushed authorization request is refused with `unauthorized_client`, after client authentication, and nothing is stored. Release 20 accepted it and issued unbound tokens.
+
+**Regression tests** (each fails on the commit before its fix):
+
+- `sso_session_test`: `phr_beside_an_unknown_value_is_not_met_by_a_password_session`, `a_passkey_answers_an_essential_level_two_with_two_and_refresh_keeps_it`, `a_passkey_answers_phr_when_the_essential_request_lists_it_second`, `an_email_link_session_gets_no_code_for_an_essential_level_two`, `without_an_essential_request_a_passkey_still_asserts_phr`, `a_refresh_keeps_a_password_and_otp_codes_acr`, `a_passkey_session_from_before_factors_were_recorded_answers_phr_and_two`, `a_password_session_from_before_factors_were_recorded_asserts_its_level`. The first two fail on release 20; the email-link and no-request tests pin unchanged behaviour.
+- `token_resource_direct_grants_test`: `a_listed_client_cannot_push_an_authorization_request`.
+- Unit tests in `evidence.rs` and `validation.rs` for the rule, the cap and the disabled chooser.
+
+**Known, not changed** (inherited from upstream; Aster requests only `phr` and defines no realm `acr` names):
+
+- `AcrRequest::required_level` takes the first known value as a minimum, so `[2, 1]` sends a one-factor session to step up although `1` is acceptable. The same rule chooses the step-up at sign-in.
+- If a realm-defined `acr` name is removed after authorization, an unknown-only request can be exchanged.
+- A registration records no proof evidence, so its refresh asserts the built-in name rather than a realm-defined one.
+- The email-link cap checks the literal `2` and `phr`. Factors never take an email link to level 2, so a level-2 realm name is never chosen for it.
+- The PAR refusal tells a public client's caller that the client is certificate-bound. Browser authorization already shows this.
+
+**Validation at `463eb475`**, against PostgreSQL 16:
+
+- `sh/rust-tests.sh` with `--include-ignored`: 161 binaries passed. A PostgreSQL server process segfaulted during a `CREATE TABLE` in an existing migration while test schemas were built in parallel, the only crash in the container's life. The ten API binaries running then failed to connect, and passed when rerun alone. Together: 171 binaries, 2,503 tests, none failed. Skipped as before: sso_08, sso_11 and `creates_client_with_realm_default_scopes_assigned`.
+- The core library binary passed alone: 1,546 tests, none failed.
+- All-target, all-feature Clippy is clean, and formatting is clean.
