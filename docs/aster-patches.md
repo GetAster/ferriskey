@@ -21,6 +21,8 @@ Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c
 
 Deployed: `aster-ferriskey-v0.11.0-2` at `463eb475807894d3c78d69deb97d93bd7b908e70` on `upgrade/ferriskey-v0.11.0`, review fixes on upstream `v0.11.0`, live since 2026-12-03. See "Release 21 live".
 
+Candidate: release 22 at `e7e47bbf67d061857f4ceb548b612be3d15d4f0c` on `upgrade/ferriskey-v0.11.0`, with aster-idp for its gate, not tagged. See "Release 22 candidate".
+
 Previous: `aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203` on `upgrade/ferriskey-v0.11.0`, rows 1–34 on upstream `v0.11.0`, live from 2026-12-03 about 14:05 UTC. See "Release 20 live".
 
 Previous: `aster-ferriskey-v0.10.3-1` at `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`, live since 2026-12-03 09:46 UTC. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
@@ -672,3 +674,41 @@ The deploy was clean and applied no migration. provision-realm activated the Ast
 - aster-idp INTEGRATING.md §7 was updated in `7d8fa11`: a passkey yields `2` only for an essential request listing `2` and not `phr`; an essential request is met only with a requested value; unknown values are ignored; a refresh keeps the original `acr`.
 
 The two audit gaps remain open: no `user_created` event when an email link creates an account, and no credential event on passkey enrolment.
+
+## Release 22 candidate: the two audit gaps — 2026-12-03
+
+The branch is `upgrade/ferriskey-v0.11.0` at `e7e47bbf`, pushed to Forge, not tagged. Two commits close the audit gaps aster-idp found after release 19. No migration changes. The console changes (a new event label), so its image is rebuilt from the tag.
+
+- `e5e41c04`:
+  - **`user_created` outside registration.** Three self-service paths created accounts with no `user_created` event and no `user.created` webhook: an email-link sign-up, a provider sign-up confirmed by email, and a trusted provider sign-up (the last was not in the ledger). They now record both, with the account as the actor, as registration does.
+    - `MagicLinkRepository::consume` returns `ConsumedMagicLink` (the user and whether redemption created the account).
+    - Trident and the broker call `LoginAdmissionPort::record_account_created`, which shares registration's `record_user_created`.
+  - **`credential_created` on passkey enrolment.** A new security event names the credential row and how it was added (`via`: `sign_in` for an enrolment the login asked for, `account` for the account page). It carries no key material and not the authenticator's credential ID. The console lists it among credential events (en, fr, zh-CN).
+  - A failure to record is logged and never fails the request, because the account or credential already exists, as in registration.
+- `e7e47bbf`, from ferriskey-codex's review:
+  - Sign-in enrolment now claims its challenge (`take_webauthn_challenge`) before verifying, as the sign-in assertions and the account page do. Two concurrent confirmations could each store the same passkey, and each would have recorded the event. A failed confirmation now spends the challenge.
+  - A trusted provider sign-up is recorded as soon as the account exists, before the separate provider-link write, so an account left by a failed link is still recorded.
+
+**Tests** (each fails on the commit before its fix):
+
+- `passwordless_login_test` and `provider_link_confirmation_test`: one `user_created` per created account, none on replay, none when a provider is only connected to an existing account.
+- A broker unit test: a trusted provider sign-up is recorded, also when the link write fails.
+- `required_action_flow_test` and `account_security_test` register a real P-256 passkey ("none" attestation, `api/tests/support/passkey_registration.rs`) through both routes and assert the event. Until now no test completed a passkey registration.
+- `a_passkey_enrolment_challenge_answers_once`: a correct answer after a failed one is refused, and two concurrent confirmations store one passkey and one event.
+
+**Known, not changed:**
+
+- Audit events and webhooks are best effort after the write that creates the account or credential, with no durable outbox. A failed write or an interruption loses the record, and the event and the webhook can fail separately. This is inherited: registration works the same way.
+- LDAP reconciliation creates users without `user_created`. This is inherited, and Aster runs no LDAP. Service accounts have their own audit policy.
+- Removing a passkey, and enrolling OTP, still record no event.
+- A stale enrolment confirmation can use up a newer challenge in the same login. The fresh prompt then fails and the user retries. The sign-in assertion paths behave the same way.
+- `record_account_created` sits on `LoginAdmissionPort`. If account recording gains another caller or a durable outbox, it should become its own port.
+
+ferriskey-codex also reviewed release 21 end to end in this pass (`1c76e466..e5e41c04`) and found nothing new in it beyond the inherited items listed under "Release 21 candidate".
+
+**Validation:**
+
+- At `e5e41c04`, `sh/rust-tests.sh` with `--include-ignored`: 172 binaries passed, 4,052 tests, none failed. Skipped as before: sso_08, sso_11 and `creates_client_with_realm_default_scopes_assigned`. The core library binary also passed alone: 1,547 tests.
+- At `e7e47bbf`, the affected binaries were rerun and passed: passkey enrolment, account security, passkey sign-in, trident cross-realm, the four broker binaries and `sso_session_test`, plus the core trident, broker, passkey and WebAuthn unit tests.
+- Clippy is clean on the fork's code. The generated `client` crate, unchanged since before release 20, has about 190 Clippy warnings; the earlier "Clippy clean" claims came from cached builds that did not re-lint it.
+- Frontend: lint has 0 errors, the type check and build pass, and all 294 tests pass.
