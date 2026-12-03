@@ -26,8 +26,8 @@ ALTER TABLE jwt_keys
     ADD CONSTRAINT jwt_keys_verify_until_check
         CHECK ((state = 'retired') = (verify_until IS NOT NULL));
 
--- 20261031181100's down migration drops this index again; it stays only when
--- rolling back no further than here. A staged key (state 'next') is not
+-- 20261031181100's down migration rebuilds both on state alone; these stay
+-- only when rolling back no further than here. A staged key (state 'next') is not
 -- the active key, and a revoked staged key is no longer the next one, so
 -- a realm that staged, revoked and staged again can still roll back.
 CREATE UNIQUE INDEX jwt_keys_one_active_per_realm
