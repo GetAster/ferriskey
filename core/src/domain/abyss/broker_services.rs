@@ -1205,6 +1205,7 @@ where
             },
             authenticated_at,
             otp_verified: false,
+            asserted_acr: None,
         };
 
         if oauth_config.apple.is_some() {

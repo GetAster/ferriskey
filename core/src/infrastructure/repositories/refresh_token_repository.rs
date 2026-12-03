@@ -1194,6 +1194,7 @@ mod tests {
             authenticated_at: Some(42),
             method: AuthenticationProof::EmailLink,
             otp_verified: false,
+            asserted_acr: None,
         };
         let token = OpaqueRefreshToken::generate();
         let issued = seeded

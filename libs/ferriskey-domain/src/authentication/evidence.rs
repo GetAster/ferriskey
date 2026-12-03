@@ -9,6 +9,12 @@ pub struct AuthenticationEvidence {
     pub method: AuthenticationProof,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub otp_verified: bool,
+    /// The `acr` a passkey proof answered an essential request with, when
+    /// that request did not name `phr` (for example `2`). Set when the code
+    /// is exchanged and kept with the refresh lineage, so a refresh asserts
+    /// what the code asserted. `None` means a passkey asserts `phr`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asserted_acr: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +44,7 @@ impl AuthenticationEvidence {
             authenticated_at: Some(chrono::Utc::now().timestamp()),
             method,
             otp_verified: false,
+            asserted_acr: None,
         }
     }
     /// The level of assurance this proof reaches on its own, in upstream's
@@ -45,6 +52,11 @@ impl AuthenticationEvidence {
     /// its session reached later.
     pub fn level(&self) -> crate::authentication::assurance::LevelOfAssurance {
         use crate::authentication::assurance::{AuthenticationFactor, FactorUse, LevelOfAssurance};
+        // Upstream counts a WebAuthn key as two factors because it assumes user
+        // verification; the proof records whether it happened.
+        if matches!(self.method, AuthenticationProof::Passkey { uv: false, .. }) {
+            return LevelOfAssurance::SingleFactor;
+        }
         let mut factors = vec![FactorUse::now(match self.method {
             AuthenticationProof::Passkey { .. } => AuthenticationFactor::SyncedKey,
             AuthenticationProof::EmailLink => AuthenticationFactor::MagicLink,
@@ -125,7 +137,12 @@ impl EmittedAuthentication {
 
         let mut claims = evidence.claims();
         let acr = if evidence.phishing_resistant() {
-            Some(PHISHING_RESISTANT_ACR.to_string())
+            Some(
+                evidence
+                    .asserted_acr
+                    .clone()
+                    .unwrap_or_else(|| PHISHING_RESISTANT_ACR.to_string()),
+            )
         } else {
             use crate::authentication::assurance::LevelOfAssurance;
             let proven = evidence.level();
@@ -146,6 +163,34 @@ impl EmittedAuthentication {
             aster_auth: claims.remove("aster_auth"),
         }
     }
+}
+
+/// The `acr` that answers an essential request (OIDC Core 5.5.1.1), or
+/// `None` when the login's proof meets none of its values.
+///
+/// - Values the realm does not know are ignored; none left means unmet.
+/// - `phr` is met only by a passkey, and a passkey answers `phr` whenever
+///   the request names it, wherever it stands in the list.
+/// - Otherwise the most preferred value whose level the proof reaches. A
+///   passkey reaches level 2 with user verification; an email link never
+///   does, so it never answers `2`.
+pub fn essential_acr_answer(
+    values: &[String],
+    map: &crate::authentication::assurance::AcrLoaMap,
+    evidence: Option<&AuthenticationEvidence>,
+) -> Option<String> {
+    use crate::authentication::assurance::PHISHING_RESISTANT_ACR;
+
+    let evidence = evidence?;
+    if evidence.phishing_resistant() && values.iter().any(|v| v == PHISHING_RESISTANT_ACR) {
+        return Some(PHISHING_RESISTANT_ACR.to_string());
+    }
+    let proven = evidence.level();
+    values
+        .iter()
+        .filter(|v| v.as_str() != PHISHING_RESISTANT_ACR)
+        .find(|v| map.level_of(v).is_some_and(|level| level <= proven))
+        .cloned()
 }
 
 /// Requirements remain attached to the authorization transaction through every continuation.
@@ -226,15 +271,14 @@ impl AuthenticationRequirements {
         }
         Ok(result)
     }
-    pub fn satisfied(&self, evidence: Option<&AuthenticationEvidence>, now: i64) -> bool {
-        // An essential request naming only `phr` needs a passkey. Other values
-        // name levels of assurance, which upstream's factor tracking enforces
-        // (and an unknown essential value is refused at the authorization
-        // endpoint).
+    pub fn satisfied(
+        &self,
+        evidence: Option<&AuthenticationEvidence>,
+        now: i64,
+        map: &crate::authentication::assurance::AcrLoaMap,
+    ) -> bool {
         if let Some(values) = &self.essential_acr
-            && !values.is_empty()
-            && values.iter().all(|v| v == "phr")
-            && !evidence.is_some_and(AuthenticationEvidence::phishing_resistant)
+            && essential_acr_answer(values, map, evidence).is_none()
         {
             return false;
         }
@@ -261,6 +305,11 @@ impl AuthenticationRequirements {
 
 #[cfg(test)]
 mod tests {
+    use crate::authentication::assurance::AcrLoaMap;
+    fn map() -> AcrLoaMap {
+        AcrLoaMap::default()
+    }
+
     use super::*;
     fn passkey(uv: bool) -> AuthenticationEvidence {
         AuthenticationEvidence {
@@ -271,6 +320,7 @@ mod tests {
                 uv,
             },
             otp_verified: false,
+            asserted_acr: None,
         }
     }
     #[test]
@@ -310,12 +360,13 @@ mod tests {
             101,
         )
         .unwrap();
-        assert!(requirements.satisfied(Some(&passkey(true)), 400));
-        assert!(!requirements.satisfied(Some(&passkey(true)), 401));
-        assert!(!requirements.satisfied(None, 101));
+        assert!(requirements.satisfied(Some(&passkey(true)), 400, &map()));
+        assert!(!requirements.satisfied(Some(&passkey(true)), 401, &map()));
+        assert!(!requirements.satisfied(None, 101, &map()));
         assert!(!requirements.satisfied(
             Some(&AuthenticationEvidence::new(AuthenticationProof::EmailLink)),
-            101
+            101,
+            &map()
         ));
     }
     #[test]
@@ -323,7 +374,7 @@ mod tests {
         assert!(
             AuthenticationRequirements::parse(None, Some("phr"), None, 0)
                 .unwrap()
-                .satisfied(None, 0)
+                .satisfied(None, 0, &map())
         );
         let req = AuthenticationRequirements::parse(
             Some(r#"{"id_token":{"acr":{"essential":true,"value":"phrh"}}}"#),
@@ -332,7 +383,8 @@ mod tests {
             0,
         )
         .unwrap();
-        assert!(req.satisfied(Some(&passkey(true)), 100));
+        // Point 3 of aster-idp's rule: no value the realm knows means unmet.
+        assert!(!req.satisfied(Some(&passkey(true)), 100, &map()));
         let only_phr = AuthenticationRequirements::parse(
             Some(r#"{"id_token":{"acr":{"essential":true,"values":["phr"]}}}"#),
             None,
@@ -344,17 +396,18 @@ mod tests {
             authenticated_at: Some(100),
             method: AuthenticationProof::Password,
             otp_verified: true,
+            asserted_acr: None,
         };
-        assert!(!only_phr.satisfied(Some(&password), 100));
+        assert!(!only_phr.satisfied(Some(&password), 100, &map()));
     }
     #[test]
     fn zero_max_age_means_authenticate_for_this_transaction() {
         let req = AuthenticationRequirements::parse(None, None, Some(0), 101).unwrap();
-        assert!(!req.satisfied(Some(&passkey(true)), 102));
+        assert!(!req.satisfied(Some(&passkey(true)), 102, &map()));
         let mut fresh = passkey(true);
         fresh.authenticated_at = Some(101);
-        assert!(req.satisfied(Some(&fresh), 102));
-        assert!(!req.satisfied(Some(&fresh), 100));
+        assert!(req.satisfied(Some(&fresh), 102, &map()));
+        assert!(!req.satisfied(Some(&fresh), 100, &map()));
         assert!(AuthenticationRequirements::parse(None, None, Some(-1), 0).is_err());
     }
     #[test]
@@ -376,10 +429,11 @@ mod tests {
                 upstream_sub: Some("subject".into()),
             },
             otp_verified: false,
+            asserted_acr: None,
         };
         assert!(!evidence.claims().contains_key("auth_time"));
         let requirements = AuthenticationRequirements::parse(None, None, Some(300), 100).unwrap();
-        assert!(!requirements.satisfied(Some(&evidence), 100));
+        assert!(!requirements.satisfied(Some(&evidence), 100, &map()));
     }
 
     #[test]
@@ -409,6 +463,7 @@ mod tests {
                 authenticated_at: Some(100),
                 method,
                 otp_verified: false,
+                asserted_acr: None,
             }
         }
 
@@ -480,5 +535,99 @@ mod tests {
             );
             assert_eq!(emitted.aster_auth, None);
         }
+    }
+
+    fn essential(values: &[&str]) -> AuthenticationRequirements {
+        let values: Vec<String> = values.iter().map(|v| format!("\"{v}\"")).collect();
+        AuthenticationRequirements::parse(
+            Some(&format!(
+                r#"{{"id_token":{{"acr":{{"essential":true,"values":[{}]}}}}}}"#,
+                values.join(",")
+            )),
+            None,
+            None,
+            0,
+        )
+        .unwrap()
+    }
+
+    fn answer(values: &[&str], evidence: &AuthenticationEvidence) -> Option<String> {
+        let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+        essential_acr_answer(&values, &map(), Some(evidence))
+    }
+
+    /// Release 20 let a password login through `[phr, <unknown>]`.
+    #[test]
+    fn phr_beside_an_unknown_value_still_needs_a_passkey() {
+        let password = AuthenticationEvidence::new(AuthenticationProof::Password);
+        let email = AuthenticationEvidence::new(AuthenticationProof::EmailLink);
+        let request = essential(&["phr", "urn:example:unknown"]);
+        assert!(!request.satisfied(Some(&password), 0, &map()));
+        assert!(!request.satisfied(Some(&email), 0, &map()));
+        assert!(request.satisfied(Some(&passkey(true)), 0, &map()));
+        assert_eq!(
+            answer(&["phr", "urn:example:unknown"], &passkey(true)).as_deref(),
+            Some("phr")
+        );
+    }
+
+    /// Release 20 answered an essential `[2]` passkey login with `phr`.
+    #[test]
+    fn a_passkey_answers_an_essential_request_without_phr_with_a_requested_value() {
+        assert_eq!(answer(&["2"], &passkey(true)).as_deref(), Some("2"));
+        let mut proof = passkey(true);
+        proof.asserted_acr = answer(&["2"], &proof);
+        let emitted = EmittedAuthentication::of(None, Some(&proof));
+        assert_eq!(emitted.acr.as_deref(), Some("2"));
+        assert_eq!(
+            emitted.amr,
+            Some(vec![
+                "pop".to_string(),
+                "user".to_string(),
+                "mfa".to_string()
+            ])
+        );
+        assert_eq!(emitted.aster_auth.as_ref().unwrap()["method"], "passkey");
+        // Without user verification a passkey does not reach level 2.
+        assert_eq!(answer(&["2"], &passkey(false)), None);
+    }
+
+    #[test]
+    fn a_passkey_answers_phr_wherever_the_request_lists_it() {
+        assert_eq!(
+            answer(&["2", "phr"], &passkey(true)).as_deref(),
+            Some("phr")
+        );
+        assert_eq!(
+            answer(&["phr", "2"], &passkey(true)).as_deref(),
+            Some("phr")
+        );
+        assert_eq!(
+            answer(&["1", "phr"], &passkey(false)).as_deref(),
+            Some("phr")
+        );
+    }
+
+    #[test]
+    fn an_email_link_never_answers_level_two() {
+        let email = AuthenticationEvidence::new(AuthenticationProof::EmailLink);
+        assert!(!essential(&["2"]).satisfied(Some(&email), 0, &map()));
+        assert_eq!(answer(&["2"], &email), None);
+        assert_eq!(answer(&["2", "1"], &email).as_deref(), Some("1"));
+        let mut email_and_otp = email.clone();
+        email_and_otp.otp_verified = true;
+        assert_eq!(answer(&["2"], &email_and_otp), None);
+    }
+
+    #[test]
+    fn no_known_value_left_is_unmet() {
+        assert_eq!(answer(&["urn:example:unknown"], &passkey(true)), None);
+        assert!(!essential(&["urn:example:unknown"]).satisfied(Some(&passkey(true)), 0, &map()));
+    }
+
+    #[test]
+    fn without_an_essential_request_a_passkey_asserts_phr() {
+        let emitted = EmittedAuthentication::of(None, Some(&passkey(true)));
+        assert_eq!(emitted.acr.as_deref(), Some("phr"));
     }
 }

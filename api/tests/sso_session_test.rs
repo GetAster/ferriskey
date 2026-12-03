@@ -1819,4 +1819,160 @@ mod tests {
             assert!(location_of(&stale).contains("error=")); assert!(!location_of(&stale).contains("code="));
         });
     }
+
+    /// Seeds the admin's SSO session with a server-observed proof, as a
+    /// passkey or email-link login records it.
+    async fn seed_session_proof(proof: serde_json::Value, factor: &str) {
+        sqlx::query(
+            "UPDATE user_sessions SET auth_evidence = $1, authentication_factors = $2 \
+             WHERE user_id = (SELECT id FROM users WHERE username = 'admin')",
+        )
+        .bind(proof)
+        .bind(json!([{ "factor": factor, "at": "2026-01-01T00:00:00Z" }]))
+        .execute(&shared_ctx().pool)
+        .await
+        .unwrap();
+    }
+
+    fn passkey_proof() -> serde_json::Value {
+        json!({"authenticated_at": chrono::Utc::now().timestamp(), "method": "passkey",
+               "credential": "verified-proof", "uv": true})
+    }
+
+    fn essential_acr(values: &[&str]) -> String {
+        json!({"id_token": {"acr": {"essential": true, "values": values}}}).to_string()
+    }
+
+    async fn id_token_and_refresh(
+        server: &TestServer,
+        location: &str,
+    ) -> (serde_json::Value, serde_json::Value) {
+        assert!(location.contains("code="), "{location}");
+        let token = exchange_survey_code(server, &code_of(location)).await;
+        assert_eq!(token.status_code(), 200, "{}", token.text());
+        let tokens = token.json::<serde_json::Value>();
+        let refreshed = server
+            .post(&format!(
+                "/realms/{}/protocol/openid-connect/token",
+                realm()
+            ))
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("client_id", SURVEY_CLIENT_ID),
+                ("client_secret", "survey-secret"),
+                ("refresh_token", tokens["refresh_token"].as_str().unwrap()),
+            ])
+            .await;
+        assert_eq!(refreshed.status_code(), 200, "{}", refreshed.text());
+        (
+            token_payload(tokens["id_token"].as_str().unwrap()),
+            token_payload(
+                refreshed.json::<serde_json::Value>()["id_token"]
+                    .as_str()
+                    .unwrap(),
+            ),
+        )
+    }
+
+    /// Release 20 issued a code with acr 1 here: `phr` beside a value the
+    /// realm does not know still needs a passkey.
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn phr_beside_an_unknown_value_is_not_met_by_a_password_session() {
+        let _serial = serial();
+        rt().block_on(async {
+            set_admin_enabled(true).await;
+            let server = make_server();
+            let sso = sign_in(&server).await;
+            let claims = essential_acr(&["phr", "urn:example:unknown"]);
+            let refused = survey_authorize_with(&server, Some(&sso), &[("claims", &claims)]).await;
+            let location = location_of(&refused);
+            assert!(location.starts_with(SURVEY_REDIRECT_URI), "{location}");
+            assert!(
+                location.contains("error=unmet_authentication_requirements"),
+                "{location}"
+            );
+            assert!(!location.contains("code="), "{location}");
+        });
+    }
+
+    /// Release 20 answered this with `phr`, outside the requested set.
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn a_passkey_answers_an_essential_level_two_with_two_and_refresh_keeps_it() {
+        let _serial = serial();
+        rt().block_on(async {
+            set_admin_enabled(true).await;
+            let server = make_server();
+            let sso = sign_in(&server).await;
+            seed_session_proof(passkey_proof(), "synced_key").await;
+            let claims = essential_acr(&["2"]);
+            let authorize =
+                survey_authorize_with(&server, Some(&sso), &[("claims", &claims)]).await;
+            let (issued, renewed) = id_token_and_refresh(&server, &location_of(&authorize)).await;
+            assert_eq!(issued["acr"], "2", "{issued}");
+            assert_eq!(issued["amr"], json!(["pop", "user", "mfa"]));
+            assert_eq!(issued["aster_auth"]["method"], "passkey");
+            assert_eq!(
+                renewed["acr"], "2",
+                "a refresh keeps the acr the code carried"
+            );
+            assert_eq!(renewed["amr"], json!(["pop", "user", "mfa"]));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn a_passkey_answers_phr_when_the_essential_request_lists_it_second() {
+        let _serial = serial();
+        rt().block_on(async {
+            set_admin_enabled(true).await;
+            let server = make_server();
+            let sso = sign_in(&server).await;
+            seed_session_proof(passkey_proof(), "synced_key").await;
+            let claims = essential_acr(&["2", "phr"]);
+            let authorize =
+                survey_authorize_with(&server, Some(&sso), &[("claims", &claims)]).await;
+            let (issued, renewed) = id_token_and_refresh(&server, &location_of(&authorize)).await;
+            assert_eq!(issued["acr"], "phr", "{issued}");
+            assert_eq!(renewed["acr"], "phr");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn an_email_link_session_gets_no_code_for_an_essential_level_two() {
+        let _serial = serial();
+        rt().block_on(async {
+            set_admin_enabled(true).await;
+            let server = make_server();
+            let sso = sign_in(&server).await;
+            seed_session_proof(
+                json!({"authenticated_at": chrono::Utc::now().timestamp(), "method": "email_link"}),
+                "magic_link",
+            )
+            .await;
+            let claims = essential_acr(&["2"]);
+            let refused = survey_authorize_with(&server, Some(&sso), &[("claims", &claims)]).await;
+            let location = location_of(&refused);
+            assert!(!location.contains("code="), "{location}");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn without_an_essential_request_a_passkey_still_asserts_phr() {
+        let _serial = serial();
+        rt().block_on(async {
+            set_admin_enabled(true).await;
+            let server = make_server();
+            let sso = sign_in(&server).await;
+            seed_session_proof(passkey_proof(), "synced_key").await;
+            let authorize =
+                survey_authorize_with(&server, Some(&sso), &[("acr_values", "2")]).await;
+            let (issued, renewed) = id_token_and_refresh(&server, &location_of(&authorize)).await;
+            assert_eq!(issued["acr"], "phr", "{issued}");
+            assert_eq!(renewed["acr"], "phr");
+        });
+    }
 }

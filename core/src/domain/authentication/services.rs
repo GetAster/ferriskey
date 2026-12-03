@@ -860,6 +860,32 @@ fn session_authentication(
     )
 }
 
+/// The login's proof as the code's tokens assert it. A passkey that answered
+/// an essential request not naming `phr` (for example `2`) asserts the value
+/// it answered with; the refresh lineage keeps it, so a refresh asserts the
+/// same `acr` as the code.
+fn answered_evidence(
+    auth_session: &AuthSession,
+    acr_loa_map: &AcrLoaMap,
+) -> Option<AuthenticationEvidence> {
+    let mut evidence = auth_session.auth_evidence.clone()?;
+    if evidence.phishing_resistant()
+        && let Some(values) = auth_session
+            .auth_requirements
+            .as_ref()
+            .and_then(|requirements| requirements.essential_acr.as_deref())
+        && let Some(answer) = ferriskey_domain::authentication::evidence::essential_acr_answer(
+            values,
+            acr_loa_map,
+            Some(&evidence),
+        )
+        && answer != ferriskey_domain::authentication::assurance::PHISHING_RESISTANT_ACR
+    {
+        evidence.asserted_acr = Some(answer);
+    }
+    Some(evidence)
+}
+
 pub fn second_factor_verified(claims: &JwtClaim) -> bool {
     claims
         .additional_claims
@@ -3338,7 +3364,7 @@ where
                         &realm_settings.acr_loa_map,
                         &auth_session.acr_request(),
                     ),
-                    auth_evidence: auth_session.auth_evidence.clone(),
+                    auth_evidence: answered_evidence(auth_session, &realm_settings.acr_loa_map),
                     resource,
                     certificate_thumbprint: certificate_thumbprint.clone(),
                 },
@@ -4963,7 +4989,17 @@ where
         let Some(requirements) = &auth_session.auth_requirements else {
             return Ok(());
         };
-        if requirements.satisfied(auth_session.auth_evidence.as_ref(), Utc::now().timestamp()) {
+        let acr_loa_map = self
+            .realm_repository
+            .get_realm_settings(auth_session.realm_id)
+            .await?
+            .map(|settings| settings.acr_loa_map)
+            .unwrap_or_default();
+        if requirements.satisfied(
+            auth_session.auth_evidence.as_ref(),
+            Utc::now().timestamp(),
+            &acr_loa_map,
+        ) {
             return Ok(());
         }
         if let Some(values) = &requirements.essential_acr {
