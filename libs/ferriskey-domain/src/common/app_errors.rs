@@ -1053,7 +1053,7 @@ mod tests {
 
     #[test]
     fn reason_codes_cover_every_variant() {
-        assert_eq!(every_variant_with_expected_reason().len(), 140);
+        assert_eq!(every_variant_with_expected_reason().len(), 141);
     }
 
     #[test]
