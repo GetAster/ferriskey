@@ -17,9 +17,9 @@ Aster runs FerrisKey as the engine of `aster-idp`, Aster's identity provider. Th
 
 ## Current release
 
-Deployed: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c951` (rows 32–34; see "Release 18 published and live" below). It is affected by upstream advisories GHSA-6rrv-6jqc-x2px, GHSA-8pcj-7r68-hcpr and GHSA-6764-7226-gjxj and fails `cargo deny`; release 19 fixes both.
+Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c951` (rows 32–34). It was affected by upstream advisories GHSA-6rrv-6jqc-x2px, GHSA-8pcj-7r68-hcpr and GHSA-6764-7226-gjxj and failed `cargo deny`; release 19 replaced it.
 
-Published: `aster-ferriskey-v0.10.3-1` at `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`. The exact-pin host gate passed; deployment is with the host agent. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
+Deployed: `aster-ferriskey-v0.10.3-1` at `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`, live since 2026-12-03 09:46 UTC. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
 
 The paragraphs below are the history of earlier releases on the `v0.10.2` line.
 
@@ -427,7 +427,20 @@ The host gate passed at the exact `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` in 
 
 A targeted `cargo update -p ferriskey-api -p ferriskey-core` does not move third-party crates, because the host lockfile wins. The host therefore pinned with `--precise`: lettre 0.11.24, url 2.5.9, ammonia 4.2.5, cookie 0.18.3 and pin-project-lite 0.2.19, plus email-encoding 0.4.3 and form_urlencoded 1.2.3. The 170 passes use those versions. **Any other host of the fork needs the same bumps, or it keeps the advisories.** The dependencies v0.10.3 dropped are unused by aster-idp. Its provisioned portal theme contains no value that `portal_tree_unsafe_style` refuses; the re-import on deploy will confirm it.
 
-Published annotated tag `aster-ferriskey-v0.10.3-1` (tag object `4098553a`, peeled commit verified on the remote). Deployment and live checks are with the host agent and are not yet recorded.
+Published annotated tag `aster-ferriskey-v0.10.3-1` (tag object `4098553a`, peeled commit verified on the remote).
+
+### Release 19 live
+
+Deployed to `auth.getaster.now` between 09:41 and 09:46 UTC on 2026-12-03, with aster-idp `4820ab2` (fork `b0b5a049`), console image `aster-ferriskey-v0.10.3-1-nginx1.31.9` and portal_infra `0a08f98`. Live checks:
+
+- The provisioned portal theme re-imported without a `portal_tree_unsafe_style` refusal.
+- A fresh account signed in by email link, accepted the passkey offer and enrolled a passkey. A fresh browser then signed in with that passkey from the bare host and reached the launcher. The test account was deleted afterwards.
+- The window's security events were `email_sent`, then `login_success` and `session_created` for each sign-in. Deploy provisioning added its own `login_success`, `session_created` and six `client_secret_viewed`. Seven chain heads were present.
+
+Two audit gaps the host found are older than this release and are open follow-ups, not regressions:
+
+1. An account created by email-link redemption (row 27) records no `user_created` event. The last one is from 2026-11-07, although eight accounts have been created since.
+2. Passkey enrolment records no credential event.
 
 ### Plan for the `v0.11.0` line (owner decisions, 2026-12-03)
 
