@@ -19,9 +19,9 @@ Aster runs FerrisKey as the engine of `aster-idp`, Aster's identity provider. Th
 
 Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c951` (rows 32–34). It was affected by upstream advisories GHSA-6rrv-6jqc-x2px, GHSA-8pcj-7r68-hcpr and GHSA-6764-7226-gjxj and failed `cargo deny`; release 19 replaced it.
 
-Published: `aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203` on `upgrade/ferriskey-v0.11.0`, rows 1–34 on upstream `v0.11.0`; deployment pending with aster-idp. See "Release 20 published".
+Deployed: `aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203` on `upgrade/ferriskey-v0.11.0`, rows 1–34 on upstream `v0.11.0`, live since 2026-12-03 about 14:05 UTC. See "Release 20 live".
 
-Deployed: `aster-ferriskey-v0.10.3-1` at `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`, live since 2026-12-03 09:46 UTC. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
+Previous: `aster-ferriskey-v0.10.3-1` at `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`, live since 2026-12-03 09:46 UTC. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
 
 The paragraphs below are the history of earlier releases on the `v0.10.2` line.
 
@@ -534,3 +534,42 @@ Deployment and the live checks are with aster-idp:
 - INTEGRATING.md §7 to be updated for `acr` `1`.
 
 Forge now refuses anonymous Git, so a host gate outside Docker needs a credential helper.
+
+### Release 20 live
+
+Live since 2026-12-03 about 14:05 UTC, deployed with:
+
+- aster-idp `5455c13`, pinned to `aster-ferriskey-v0.11.0-1`;
+- console image `aster-ferriskey-v0.11.0-1-nginx1.31.9`;
+- portal_infra `80f0e55`.
+
+Readiness and discovery return 200.
+
+**Deployment issue.** The first deployment failed at theme activation: `POST /realms/aster/portal/themes/{id}/activate` returned 422, because `AccountChooser` was missing `account_list`.
+
+- The `aster` realm has `account_chooser_enabled = false`. However, `required_blocks_for_settings` has no case for `AccountChooser`, so a disabled chooser still blocks activation. A disabled registration or email-link page does not.
+- Any realm whose theme predates the page (`page_account_chooser` defaults to `[]`) hits this on its next activation.
+- The theme already active stayed live, so sign-in was never affected.
+- aster-idp added an account-chooser page to its theme and redeployed cleanly.
+- Fork follow-up: treat the page as disabled when the chooser is off, and add a regression test. Planned for release 21.
+
+**Live checks**, using the public test client with PKCE and decoded ID tokens. The test account was deleted afterwards.
+
+| Sign-in | `acr` | `amr` | `aster_auth` | After refresh |
+|---|---|---|---|---|
+| Email link (new account) | `1` | `["otp"]` | method `email_link` | `1` |
+| Passkey | `phr` | `["pop","user","mfa"]` | uv `true` | `phr` |
+| Passkey with essential `acr=phr` | `phr` | `["pop","user","mfa"]` | uv `true` | `phr` |
+
+- Tokens are signed by the existing `aster` kid (RS256).
+- aster-idp's step-up checks (`tools/security/stepup.mjs`):
+  - ACCT-11: an email-link session with essential `phr` gets no code.
+  - ACCT-11: an email link completed inside the step-up transaction gets `error=unmet_authentication_requirements`.
+  - ACCT-12: an SSO cookie replayed after sign-out gets `login_required`.
+- The first ACCT-11 check may have started from an incomplete session; the second is the strong check.
+- An email link for an account that already has a passkey is refused.
+- The launcher journey passes.
+- Federated `acr` `1` was not checked live, because there was no test provider account.
+- aster-idp INTEGRATING.md §7 was updated in `7adf98c`.
+
+The two audit gaps remain open: no `user_created` event when an email link creates an account, and no credential event on passkey enrolment.
