@@ -19,7 +19,7 @@ Aster runs FerrisKey as the engine of `aster-idp`, Aster's identity provider. Th
 
 Deployed: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c951` (rows 32–34; see "Release 18 published and live" below). It is affected by upstream advisories GHSA-6rrv-6jqc-x2px, GHSA-8pcj-7r68-hcpr and GHSA-6764-7226-gjxj and fails `cargo deny`; release 19 fixes both.
 
-Candidate: `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`. Untagged until the exact-pin host gate passes; it will be `aster-ferriskey-v0.10.3-1`. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
+Published: `aster-ferriskey-v0.10.3-1` at `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`. The exact-pin host gate passed; deployment is with the host agent. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
 
 The paragraphs below are the history of earlier releases on the `v0.10.2` line.
 
@@ -419,7 +419,15 @@ Host-visible changes from `v0.10.3`:
 - With `trust_email`, a linked user's matching unverified email becomes verified and a missing one is backfilled.
 - Several unused dependencies are dropped from the fork's crates.
 
-Sent to the aster-idp agent for the exact-pin gate on 2026-12-03; no tag yet.
+Sent to the aster-idp agent for the exact-pin gate on 2026-12-03.
+
+### Release 19 published
+
+The host gate passed at the exact `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` in aster-idp `main` `01a4214`. Clippy with `--all-targets --all-features -D warnings` was clean, and 170 tests passed with zero failed against a fresh PostgreSQL 16, including the real builder smoke test and the embedded-provider database tests.
+
+A targeted `cargo update -p ferriskey-api -p ferriskey-core` does not move third-party crates, because the host lockfile wins. The host therefore pinned with `--precise`: lettre 0.11.24, url 2.5.9, ammonia 4.2.5, cookie 0.18.3 and pin-project-lite 0.2.19, plus email-encoding 0.4.3 and form_urlencoded 1.2.3. The 170 passes use those versions. **Any other host of the fork needs the same bumps, or it keeps the advisories.** The dependencies v0.10.3 dropped are unused by aster-idp. Its provisioned portal theme contains no value that `portal_tree_unsafe_style` refuses; the re-import on deploy will confirm it.
+
+Published annotated tag `aster-ferriskey-v0.10.3-1` (tag object `4098553a`, peeled commit verified on the remote). Deployment and live checks are with the host agent and are not yet recorded.
 
 ### Plan for the `v0.11.0` line (owner decisions, 2026-12-03)
 
