@@ -102,6 +102,7 @@ pub fn required_blocks_for_settings(
         PortalPageType::MagicLinkRequest | PortalPageType::MagicLinkVerify => {
             !settings.magic_link_enabled
         }
+        PortalPageType::AccountChooser => !settings.account_chooser_enabled,
         _ => false,
     };
     if disabled {
@@ -244,6 +245,35 @@ mod tests {
         );
         settings.user_registration_enabled = false;
         assert!(required_blocks_for_settings(PortalPageType::Register, Some(&settings)).is_empty());
+    }
+
+    /// A theme made before the account chooser existed has an empty chooser
+    /// page; it stays activatable in a realm that does not use the chooser.
+    #[test]
+    fn a_disabled_account_chooser_requires_no_page() {
+        let mut settings =
+            ferriskey_domain::realm::RealmSetting::new(uuid::Uuid::nil().into(), None);
+        let empty = serde_json::json!([]);
+
+        settings.account_chooser_enabled = false;
+        assert!(
+            required_blocks_for_settings(PortalPageType::AccountChooser, Some(&settings))
+                .is_empty()
+        );
+        assert!(
+            validate_tree_with_settings(PortalPageType::AccountChooser, &empty, Some(&settings))
+                .is_ok()
+        );
+
+        settings.account_chooser_enabled = true;
+        assert_eq!(
+            required_blocks_for_settings(PortalPageType::AccountChooser, Some(&settings)),
+            vec!["account_list"]
+        );
+        assert!(
+            validate_tree_with_settings(PortalPageType::AccountChooser, &empty, Some(&settings))
+                .is_err()
+        );
     }
 
     #[test]
