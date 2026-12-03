@@ -273,6 +273,10 @@ pub(super) const NOT_EXPORTED: &[&str] = &[
     "compass_flow_steps",
     "client_assertion_jtis",
     "pushed_authorization_requests",
+    // Aster: hashes of browser recognition cookies (row 39). They are rebuilt
+    // the next time a browser redeems an email link, so an imported realm
+    // starts without them rather than carrying cookie-derived records across.
+    "email_link_browsers",
 ];
 
 #[derive(Debug)]
