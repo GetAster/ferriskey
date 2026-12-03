@@ -241,8 +241,10 @@ mod tests {
     }
     #[test]
     fn full_table_fails_closed_and_expires() {
-        let mut limits = EmailSendLimits::default();
-        limits.max_tracked = 1;
+        let limits = EmailSendLimits {
+            max_tracked: 1,
+            ..EmailSendLimits::default()
+        };
         let now = Instant::now();
         let realm = Uuid::new_v4();
         assert!(limits.reserve_at(realm, "a@x", now).is_ok());

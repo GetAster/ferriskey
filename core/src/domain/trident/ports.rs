@@ -462,6 +462,7 @@ pub trait TridentService: Send + Sync {
 
 #[cfg_attr(test, mockall::automock)]
 pub trait MagicLinkRepository: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
     fn create_magic_link(
         &self,
         user_id: Option<Uuid>,

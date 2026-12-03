@@ -1757,11 +1757,10 @@ where
             .user_required_action_repository
             .remove_required_action(user.id, RequiredAction::ConfigurePasskey)
             .await
+            && !matches!(e, RequiredActionError::NotFound)
         {
-            if !matches!(e, RequiredActionError::NotFound) {
-                warn!(user_id = %user.id,
+            warn!(user_id = %user.id,
                     "Failed to remove ConfigurePasskey required action after passkey enrolment: {e:?}");
-            }
         }
 
         self.record_factor(&mut auth_session, user.id, key).await?;
@@ -3222,7 +3221,7 @@ where
         if needs_otp {
             return Ok(VerifyMagicLinkOutput {
                 pending_actions: vec![],
-                user_id: user_id,
+                user_id,
                 session_code,
                 second_factor_verified: false,
                 login_url: String::new(),
@@ -3243,7 +3242,7 @@ where
                     .into_parts();
                 return Ok(VerifyMagicLinkOutput {
                     pending_actions: vec![],
-                    user_id: user_id,
+                    user_id,
                     session_code,
                     second_factor_verified: false,
                     login_url,
@@ -3253,7 +3252,7 @@ where
         };
         Ok(VerifyMagicLinkOutput {
             pending_actions,
-            user_id: user_id,
+            user_id,
             session_code,
             second_factor_verified: false,
             login_url: String::new(),

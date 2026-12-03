@@ -101,12 +101,12 @@ impl TryFrom<serde_json::Value> for OAuthProviderConfig {
     type Error = CoreError;
 
     fn try_from(mut value: serde_json::Value) -> Result<Self, Self::Error> {
-        if value.get("apple").is_some_and(serde_json::Value::is_object) {
-            if let Some(object) = value.as_object_mut() {
-                object
-                    .entry("client_secret")
-                    .or_insert_with(|| serde_json::Value::String(String::new()));
-            }
+        if value.get("apple").is_some_and(serde_json::Value::is_object)
+            && let Some(object) = value.as_object_mut()
+        {
+            object
+                .entry("client_secret")
+                .or_insert_with(|| serde_json::Value::String(String::new()));
         }
         let config: Self = serde_json::from_value(value).map_err(|e| {
             CoreError::InvalidProviderConfiguration(format!(

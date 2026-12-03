@@ -245,7 +245,14 @@ async fn journey(verified_email: bool, existing_account: bool) {
             proofs, 1,
             "one pending email confirmation is bound to the fresh transaction"
         );
-        let (nonce,challenge,method,user,code): (Option<String>,Option<String>,Option<String>,Option<Uuid>,Option<String>) = sqlx::query_as("SELECT nonce,code_challenge,code_challenge_method::text,user_id,code FROM auth_sessions WHERE id=$1")
+        type PendingTransaction = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<Uuid>,
+            Option<String>,
+        );
+        let (nonce, challenge, method, user, code): PendingTransaction = sqlx::query_as("SELECT nonce,code_challenge,code_challenge_method::text,user_id,code FROM auth_sessions WHERE id=$1")
             .bind(pending).fetch_one(&app.pool).await.unwrap();
         assert_eq!(nonce.as_deref(), Some(NONCE));
         assert_eq!(challenge.as_deref(), Some(CHALLENGE));

@@ -146,8 +146,7 @@ async fn finish_callback(
         if result
             .required_actions
             .contains(&RequiredAction::VerifyEmail)
-        {
-            if let Err(error) = state
+            && let Err(error) = state
                 .service
                 .email_verification_service
                 .send_verification_email(
@@ -157,9 +156,8 @@ async fn finish_callback(
                     context.user_agent,
                 )
                 .await
-            {
-                tracing::warn!(%error, "Unable to deliver verification email after provider login");
-            }
+        {
+            tracing::warn!(%error, "Unable to deliver verification email after provider login");
         }
         Some(token)
     } else {

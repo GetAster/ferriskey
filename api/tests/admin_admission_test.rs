@@ -16,8 +16,10 @@ use std::sync::{
 };
 
 fn server_with(policy: Option<AdminAdmission>) -> TestServer {
-    let mut args = Args::default();
-    args.authz_enabled = true;
+    let args = Args {
+        authz_enabled: true,
+        ..Args::default()
+    };
     let mut state = AppState::new(Arc::new(args), app().service.clone());
     state.admin_admission = policy;
     TestServer::new(router_with_metrics(state, None).expect("build router")).unwrap()

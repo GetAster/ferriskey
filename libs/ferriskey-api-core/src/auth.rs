@@ -172,6 +172,7 @@ pub async fn extract_token_from_bearer(parts: &mut Parts) -> Result<String, Auth
     Ok(bearer.token().to_string())
 }
 
+#[allow(clippy::result_large_err)]
 async fn authorize(
     state: AppState,
     jwt: Jwt,
@@ -203,6 +204,7 @@ async fn authorize(
 }
 
 #[tracing::instrument(skip(state, jwt, req, next), fields(claims.sub = %jwt.claims.sub))]
+#[allow(clippy::result_large_err)]
 pub async fn auth(
     State(state): State<AppState>,
     jwt: Jwt,
@@ -214,6 +216,7 @@ pub async fn auth(
 
 /// Administrative router authentication: ordinary verification first, then
 /// optional host admission, then the unchanged handler authorization.
+#[allow(clippy::result_large_err)]
 pub async fn auth_admin(
     State(state): State<AppState>,
     jwt: Jwt,
@@ -224,6 +227,7 @@ pub async fn auth_admin(
 }
 
 #[tracing::instrument(skip(state, jwt, req, next), fields(claims.sub = %jwt.claims.sub))]
+#[allow(clippy::result_large_err)]
 pub async fn auth_any_client(
     State(state): State<AppState>,
     jwt: Jwt,

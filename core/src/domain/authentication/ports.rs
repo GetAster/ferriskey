@@ -439,6 +439,7 @@ pub trait SsoSessionPort: Send + Sync {
     /// With `reauth_session_id`, re-authenticate into that session instead
     /// when it is still live and belongs to the same user. `factors` are the
     /// ones the login answered; the session keeps them.
+    #[allow(clippy::too_many_arguments)]
     fn open_for_login(
         &self,
         scope: &RealmScope,

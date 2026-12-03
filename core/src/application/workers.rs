@@ -68,10 +68,10 @@ impl ApplicationShutdown {
             }
         }
         for task in &mut self.tasks {
-            if let Err(error) = task.await {
-                if !error.is_cancelled() {
-                    tracing::warn!(%error, "application worker failed");
-                }
+            if let Err(error) = task.await
+                && !error.is_cancelled()
+            {
+                tracing::warn!(%error, "application worker failed");
             }
         }
         for pool in &self.pools {
