@@ -7,7 +7,7 @@ Aster runs FerrisKey as the engine of `aster-idp`, Aster's identity provider. Th
 ## Branch and tag model
 
 - `main` is upstream `main` plus the Aster README preamble, this ledger, the removal of `.github/dependabot.yml` (Dependabot would open PRs on the mirror and spend our GitHub allowance; GitHub Actions remain off; Forgejo Actions were enabled on 2026-11-08 for the dependency workflow) the Forgejo dependency workflow and targeted dependency maintenance, and the rust-dev house-rule build changes (dev/test debug info capped at zero; one integration-test binary per crate, so upstream's new `api/tests/*.rs` files are moved into `api/tests/it/` when merged). Nothing is built from `main`. It is refreshed with `git merge upstream/main` and is never reset or force-pushed. Ledger edits are commits on `main`, never on `upgrade/*`.
-- The current patched line is `upgrade/ferriskey-v0.10.2`: the upstream release tag `v0.10.2` plus the patches in this ledger. The line follows upstream release tags only: for each new release `upgrade/ferriskey-v<upstream version>` is cut from the tag and the patches are cherry-picked onto it. Aster-only fixes append to the current branch. Published `upgrade/*` branches and tags are never rewritten.
+- The current patched line is `upgrade/ferriskey-v0.10.3`: the upstream release tag `v0.10.3` plus the patches in this ledger (cut on 2026-12-03; release 19 candidate, see below). `upgrade/ferriskey-v0.10.2` carried releases 1–18 and stays deployed until release 19 passes its host gate; it is left unchanged. The line follows upstream release tags only: for each new release `upgrade/ferriskey-v<upstream version>` is cut from the tag and the patches are cherry-picked onto it. Aster-only fixes append to the current branch. Published `upgrade/*` branches and tags are never rewritten.
 - `upgrade/ferriskey-main-9a7d5d8c` was the line before it: upstream `main` at the pinned commit `9a7d5d8c`, chosen by owner decision (2026-10-25) because the changes this fork needs (sealed realm keys, signing-key cache, aws-lc-rs signing) had landed after `v0.9.0`. It was superseded on 2026-11-05 by the `v0.10.2` line, is left unchanged and was never tagged. Its topic branches (`feat/eddsa-signing-main`, `feat/confirmation-claim`, `feat/asserted-actor`, `feat/signing-key-rotation`, `feat/realm-org-root`) are kept as they are.
 - `upgrade/ferriskey-v0.9.0` was published on Forge before that decision. It is superseded, left unchanged and carries no patches.
 - Topic branches carry one change each, are named for the change (for example `feat/eddsa-signing`), are based on the release tag the upgrade branch is cut from, or on a prerequisite patch's commit, which its row names, and are cherry-picked with `git cherry-pick -x` onto the upgrade branch, so every upgrade-branch commit names its source. Re-cutting a topic onto a new upstream release takes a versioned name, `<topic>-v<upstream version>`.
@@ -16,6 +16,12 @@ Aster runs FerrisKey as the engine of `aster-idp`, Aster's identity provider. Th
 - Aster does not submit patches upstream; upstream maintainers are welcome to take any patch here.
 
 ## Current release
+
+Deployed: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c951` (rows 32–34; see "Release 18 published and live" below). It is affected by upstream advisories GHSA-6rrv-6jqc-x2px, GHSA-8pcj-7r68-hcpr and GHSA-6764-7226-gjxj and fails `cargo deny`; release 19 fixes both.
+
+Candidate: `b0b5a04982a486072ef2499bf0ba9e21f6681cd5` on `upgrade/ferriskey-v0.10.3`, rows 1–34 on upstream `v0.10.3`. Untagged until the exact-pin host gate passes; it will be `aster-ferriskey-v0.10.3-1`. See "Upstream v0.10.3 and v0.11.0 — 2026-12-03".
+
+The paragraphs below are the history of earlier releases on the `v0.10.2` line.
 
 Previous deployed release: `aster-ferriskey-v0.10.2-13` at `19f1ffe7b1b1e937467fc70cb7254da032ed7fc0` (2026-11-08), rows 24–26 below. Exact-pin host verification passed before tagging: 169 tests including PostgreSQL smoke tests, and all-target/all-feature Clippy clean. The host agent reports it live with aster-idp `481bc1f` and portal_infra `cce6413`; browser handoff, replay rejection and documentation removal passed live. See the release-13 verification record below for remaining findings and limits.
 
@@ -162,6 +168,8 @@ assertion; the server correctly refused the older counter. The separate email
 verification/continue browser path and AgentMail inbox delivery remain unverified.
 
 ## Deferred production follow-up: provider-secret encryption
+
+**Superseded by upstream (2026-12-03).** Upstream v0.11.0 seals client, identity-provider, LDAP and webhook secrets in the database, including a start-up sweep (#1891, `9b9ff510`). Aster takes it with the `v0.11.0` line instead of building its own. The original plan follows for the record.
 
 Owner approved planning this for production, not enabling it in the current dev release. Reuse the existing `SecretCipher`, configured key ring and startup backfill. Seal `identity_providers.config.client_secret` at the repository boundary with a distinct purpose and provider-row ID as associated data; decrypt only for trusted service use and retain masked API output. Extend the existing batched backfill to update that JSON member with compare-and-swap, preserving other configuration and avoiding concurrent secret-rotation overwrites. Test plaintext migration, old-key reads/new-key resealing, wrong-row rejection, missing-key failure, masked responses and concurrent updates. No new crypto scheme, key-management service or HTTP endpoint is needed. Apple signing keys remain mounted files and its short-lived client assertions are not persisted.
 
@@ -363,3 +371,71 @@ Shared target caution: worktrees sharing one Cargo target can link another branc
 The host gate passed at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c951` in aster-idp `01a4214`: 170 tests, zero failed; all-target/all-feature Clippy clean. The lock update changed fork revisions and added `tokio` to `ferriskey-domain`. Published annotated tag `aster-ferriskey-v0.10.2-18` (tag object `4f8b1d48`, peeled commit verified on the remote).
 
 Deployed to `auth.getaster.now` with aster-idp `01a4214` and portal_infra `068e6d0`; `CERTIFICATE_BOUND_CLIENTS` and `BLOCKED_EMAIL_DOMAINS` unset. Live check: a sign-in link for a `mailinator.com` address answers 400 `disposable_email_domain` and leaves an `email_not_sent` row with the domain, client address and browser; a guessed sign-in link leaves a `login_failure` row (`email_link`, `invalid_magic_link`) with the address; `cnf_x5t_s256` from an unlisted client answers 400. The auth proxy log is written without query strings, and the Netdata sign-in abuse check runs clean (its login cannot read `security_events`).
+
+## Upstream v0.10.3 and v0.11.0 — 2026-12-03
+
+Upstream published `v0.10.3` (a security and fix release on the 0.10 line) and `v0.11.0` (69 commits after `v0.10.2`, 495 files). `v0.10.2` is not an ancestor of `v0.11.0`; the two lines share `6adc9fda`.
+
+### What upstream fixed that affects Aster
+
+| Advisory | Severity | Affected | Fixed in | Issue |
+| --- | --- | --- | --- | --- |
+| GHSA-6rrv-6jqc-x2px | high | 0.10.1–0.10.2 | 0.10.3 | A lock written by wrong OTP codes stayed invisible to the OTP login step until the token-state cache expired |
+| GHSA-8pcj-7r68-hcpr | medium | 0.10.1–0.10.2 | 0.10.3 | The same on `POST /users/me/reauthenticate` |
+| GHSA-6764-7226-gjxj | medium | ≤ 0.10.2 | 0.10.3 | Portal theme CSS injection; the token endpoint and response time disclosed disabled or locked accounts; auth forms without `method` |
+| GHSA-4m86-567m-mw9v | high | upstream `main` after #1890 only | 0.11.0 | `manage_clients` could register its own key on a service-account client; never in an Aster line |
+
+`v0.10.3` also takes lettre 0.11.24 (RUSTSEC-2026-0560 to 0565, including SMTP command and STARTTLS reply injection), url 2.5.9, ammonia 4.2.5 and cookie 0.18.3 (RUSTSEC-2026-0594). It answers 400 on a wrong TOTP code, resolves GitHub's verified email from `/user/emails`, serves portal page requirements without a token, and keeps the application's sign-in query across auth pages. It adds no migration.
+
+`v0.11.0` adds: an account chooser over device sessions (`prompt=select_account`, `login_hint`, `prompt=create`), pushed authorization requests (RFC 9126), `private_key_jwt` and `client_secret_jwt` client authentication, client-secret rotation with a grace period, realm signing-key rotation and revocation, sealed client/provider/LDAP/webhook secrets, `acr`/`amr` with `acr_values`, self-service session listing and revocation, sealed realm export and import, opaque refresh tokens and in-memory session/token caches, and signature verification before user lookup.
+
+### Release 19 candidate: rows 1–34 on `v0.10.3`
+
+`upgrade/ferriskey-v0.10.3` was cut from the `v0.10.3` tag and the 44 commits of rows 1–34 were cherry-picked with `-x`. Six conflicts were resolved:
+
+- Row 14 (`a8c964b2`), email-verified page: kept Aster's page, which never starts a sign-in and tells the user to return to the original sign-in page; dropped upstream's client-aware sign-in button, which the original-tab continuation makes unnecessary.
+- Row 15 (`54e4f20d`), portal theme router: kept upstream's move of `/portal/page-requirements` to the public routes and applied `auth_admin` to the remaining administrative routes.
+- Row 18 (`9ae1243d`), row 19 (`d8c24300`) and row 22 (`9b6d6337`), broker: kept upstream's linked-user email reconciliation alongside the Apple helpers, the new three-part return value and the branch diagnostics.
+- Row 23 (`12285025`), `deny.toml`: kept Aster's exceptions and upstream's new ones; dropped the `pin-utils` exception, which the Hyper update removes.
+- Row 26 (`19f1ffe7`), portal theme test: kept upstream's public page-requirements check and Aster's offline OpenAPI check.
+
+Four follow-up commits: `pin-project-lite` 0.2.17 → 0.2.19 (0.2.17 was yanked, which is why every Forgejo run since run 34 fails, including the release-18 tag and `main`); removal of the two zip exceptions v0.10.3 added (zip is gone since row 26); the row-16 Microsoft test double gains v0.10.3's `fetch_userinfo` provider argument; the domain error-variant count goes from 140 to 141 for `PortalTreeUnsafeStyle`.
+
+Validation at `b0b5a049`, in a worktree with its own `CARGO_TARGET_DIR` against a disposable PostgreSQL 16:
+
+- All-target/all-feature Clippy: no warnings in the files the merge touched.
+- `cargo deny --locked check` passes, and so does Forgejo [run 58](https://forge.emrul.dev/Aster/ferriskey/actions/runs/58).
+- `sh/rust-tests.sh`: 155 of 161 binaries passed (2,155 tests).
+  - `login_statement_budget_test` (5) and `token_resource_direct_grants_test` (3) failed only under parallel load and passed alone; upstream also runs the budget test alone.
+  - Core: 1,373 of 1,373 passed with the database. The CI script gives core no `DATABASE_URL`, so its database tests need one set by hand.
+  - The remaining failures are those recorded for release 18: three `portal_themes_listing_test` cases, `realm_scope_ratchet_test` (naming `issuance.rs` and `service_account.rs`) and `trident_cross_realm_test::planting_an_enrolment_challenge_on_another_realms_session_is_refused`.
+- Frontend: TypeScript build and 262 tests passed; ESLint is clean on every file the patches touch (the 42 errors elsewhere are upstream's).
+
+Host-visible changes from `v0.10.3`:
+
+- Portal theme pages and layouts with unsafe node ids or style values are refused on save or import (`portal_tree_unsafe_style`) and left out of the stylesheet.
+- A locked or disabled account gets the generic credentials error.
+- Auth forms post.
+- With `trust_email`, a linked user's matching unverified email becomes verified and a missing one is backfilled.
+- Several unused dependencies are dropped from the fork's crates.
+
+Sent to the aster-idp agent for the exact-pin gate on 2026-12-03; no tag yet.
+
+### Plan for the `v0.11.0` line (owner decisions, 2026-12-03)
+
+Against `v0.11.0`, 40 of the 44 commits conflict (about 200 files). Three overlaps are design decisions, settled with the owner and checked with the aster-idp agent against aster-idp `01a4214`, portal_infra and read-only production queries:
+
+1. **Signing keys (rows 1 and 4) vs upstream rotation (#1889).** Upstream keeps one active key per realm (`rotated_at`, `retire_at`, `revoked_at`, `jwt_keys_revoked`; `POST /keys/rotate`, `POST /keys/{kid}/revoke`). Decision: rebuild rows 1 and 4 on upstream's schema, adding the staged next key and per-key algorithm (EdDSA), with a data migration for existing keys. Constraints from aster-idp:
+   - Keep stage-then-promote. The fleet key publisher discovers keys by OIDC, so a key must be published before anything signs with it.
+   - Existing production `kid`s must survive unchanged. Production has one RS256 `active` key in each of 7 realms; none is `next` or `retired`.
+   - A retired key may leave the JWKS only after the longest token lifetime (including refresh, token exchange and the ax agent token) plus the publisher's refresh lag.
+   - No host code calls `/keys/next` or `/keys/rotate`.
+2. **Authentication evidence (row 21) vs upstream `acr`/`amr` (#1892).** Decision: take upstream's factor tracking (`verified_factors`, `authentication_factors`, `acr_loa_map`) as the base and keep `phr` and `aster_auth` on top. Constraints from aster-idp (INTEGRATING.md §7, security tests PROTO-14 and ACCT-11):
+   - `phr` is satisfied only by a passkey, never by another factor at the same level.
+   - A passkey keeps emitting `phr`, not `2`.
+   - An email link never emits `2`.
+   - `acr` `1` for email-link and federated sign-ins is acceptable.
+   - The `amr` and `aster_auth` shapes per method stay as published.
+3. **Migrations.** Upstream's `20261118100000` and `20261121100000` (and others) sort between versions production has applied (`20261108200000`, `20261124120000`, `20261201120000`). sqlx 0.8.6 `Migrator::run` applies earlier-dated unapplied migrations. It fails on an applied version missing from source or on a changed checksum. So every migration already applied in production must stay byte-identical, and schema changes for decisions 1 and 2 go in new migrations. aster-idp runs fork migrations at start-up (`SchemaMigrations::Run`) and will dry-run the candidate against a copy of the production database on linbox.
+
+Rows 22 and the deferred provider-secret plan need no re-cut decision: upstream's #1897 (provider-login PKCE resume) has been in `v0.10.2` since `c2a5a51c`, and #1891 supersedes the secret plan. `main` still needs a `git merge upstream/main` (49 commits; 7 conflicted files; 10 new `api/tests/*.rs` files to move into `api/tests/it/`); it also fails `cargo deny` until then.
