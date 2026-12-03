@@ -3,24 +3,10 @@
 -- 20261203120000's down migration has already set state from rotated_at and
 -- staged: rotated keys are 'retired' with verify_until, staged keys 'next'.
 
--- Revoked keys must never verify again: archive them, as upstream does.
-CREATE TABLE IF NOT EXISTS jwt_keys_revoked (
-    id UUID PRIMARY KEY,
-    realm_id UUID NOT NULL REFERENCES realms(id) ON DELETE CASCADE,
-    public_key TEXT NOT NULL,
-    created_at TIMESTAMP NOT NULL,
-    revoked_at TIMESTAMP NOT NULL
-);
-
-WITH revoked_keys AS (
-    DELETE FROM jwt_keys
-    WHERE revoked_at IS NOT NULL
-    RETURNING id, realm_id, public_key, created_at, revoked_at
-)
-INSERT INTO jwt_keys_revoked (id, realm_id, public_key, created_at, revoked_at)
-SELECT id, realm_id, public_key, created_at, revoked_at
-FROM revoked_keys
-ON CONFLICT (id) DO NOTHING;
+-- Revoked keys must never verify again: delete them. Upstream archives them
+-- in a jwt_keys_revoked table, which release 19 never had and which no up
+-- migration removes, so a later re-upgrade would keep an unclassified table.
+DELETE FROM jwt_keys WHERE revoked_at IS NOT NULL;
 
 -- Retired keys stay in jwt_keys (upstream moves them out): release 19 still
 -- publishes them and verifies the tokens they signed until verify_until.

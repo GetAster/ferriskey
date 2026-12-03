@@ -3349,11 +3349,23 @@ where
         }
         self.enforce_authentication_requirements(auth_session, user.id)
             .await?;
+        // A session from before factors were recorded passes the level check
+        // on its proof (`session_level`), so its tokens assert that level too.
         let authentication = AuthenticationContext::resolve(
             &user_session.authentication_factors,
             &realm_settings.acr_loa_map,
             &auth_session.acr_request(),
-        );
+        )
+        .or_else(|| {
+            user_session.auth_evidence.as_ref().map(|evidence| {
+                AuthenticationContext::of_level(
+                    evidence.level(),
+                    evidence.phishing_resistant(),
+                    &realm_settings.acr_loa_map,
+                    &auth_session.acr_request(),
+                )
+            })
+        });
 
         let refresh_row = if certificate_thumbprint.is_some() {
             RefreshRow::Withhold

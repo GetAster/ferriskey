@@ -1998,6 +1998,34 @@ mod tests {
         });
     }
 
+    /// A password session from before factors were recorded passes the
+    /// level check on its proof; its tokens must assert that level.
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn a_password_session_from_before_factors_were_recorded_asserts_its_level() {
+        let _serial = serial();
+        rt().block_on(async {
+            set_admin_enabled(true).await;
+            let server = make_server();
+            let sso = sign_in(&server).await;
+            sqlx::query(
+                "UPDATE user_sessions SET auth_evidence = $1, authentication_factors = '[]' \
+                 WHERE user_id = (SELECT id FROM users WHERE username = 'admin')",
+            )
+            .bind(json!({"authenticated_at": chrono::Utc::now().timestamp(),
+                         "method": "password"}))
+            .execute(&shared_ctx().pool)
+            .await
+            .unwrap();
+            let claims = essential_acr(&["1"]);
+            let authorize =
+                survey_authorize_with(&server, Some(&sso), &[("claims", &claims)]).await;
+            let (issued, renewed) = id_token_and_refresh(&server, &location_of(&authorize)).await;
+            assert_eq!(issued["acr"], "1", "{issued}");
+            assert_eq!(renewed["acr"], "1");
+        });
+    }
+
     #[test]
     #[ignore = "requires PostgreSQL"]
     fn an_email_link_session_gets_no_code_for_an_essential_level_two() {

@@ -1,5 +1,5 @@
 -- Back to Aster's state column, as 20261025000300 left it. Revoked keys keep
--- revoked_at; 20261031181100's down migration archives them.
+-- revoked_at; 20261031181100's down migration deletes them.
 DROP INDEX IF EXISTS jwt_keys_one_next_per_realm;
 DROP INDEX IF EXISTS jwt_keys_one_active_per_realm;
 

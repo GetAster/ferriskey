@@ -358,6 +358,21 @@ impl AuthenticationContext {
             amr,
         })
     }
+
+    /// For a session that recorded no factor, only a proof (opened before
+    /// factors were recorded): the `acr` from the level that proof reached.
+    /// `amr` is left empty; the proof's own evidence supplies it.
+    pub fn of_level(
+        level: LevelOfAssurance,
+        phishing_resistant: bool,
+        map: &AcrLoaMap,
+        request: &AcrRequest,
+    ) -> Self {
+        Self {
+            acr: request.acr_for(map, level, phishing_resistant),
+            amr: Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]
