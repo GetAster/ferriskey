@@ -4946,8 +4946,6 @@ where
         .await
     }
 
-    /// The account's passkey rule. See
-    /// [`LoginAdmissionPort::account_passkey_rule`].
     /// The `user_created` security event and `user.created` webhook for a new
     /// account. Failures are logged: the account already exists.
     pub(crate) async fn record_user_created(&self, user: &User) {
@@ -4979,6 +4977,8 @@ where
             .ok();
     }
 
+    /// The account's passkey rule. See
+    /// [`LoginAdmissionPort::account_passkey_rule`].
     pub(crate) async fn account_passkey_rule_before(
         &self,
         realm_id: RealmId,

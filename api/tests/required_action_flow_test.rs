@@ -378,3 +378,86 @@ fn enrolling_a_passkey_at_sign_in_is_audited() {
         assert_eq!(events[0].2["credential_type"], "webauthn-public-key-credential");
     });
 }
+
+/// The enrolment challenge is claimed before it is verified: a confirmation
+/// that fails uses it up, and of two concurrent confirmations one stores the
+/// passkey, so a passkey is never stored (or recorded) twice.
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test required_action_flow_test -- --ignored"]
+fn a_passkey_enrolment_challenge_answers_once() {
+    let app = app();
+    rt().block_on(async {
+        let server = app.server();
+        let client = app.client(ClientSpec::public()).await;
+
+        // A failed confirmation spends the challenge.
+        let user = app.user(&server, PASSWORD).await;
+        require(app, &user, "configure_passkey").await;
+        let (login, _) = sign_in(&server, app, &client, &user).await;
+        let options: Value = post(&server, app, &login, "webauthn-public-key-create-options", json!({}))
+            .await
+            .json();
+        let public_key = options.get("publicKey").unwrap_or(&options).clone();
+        let challenge = public_key["challenge"].as_str().unwrap().to_string();
+        let cred_id = Uuid::new_v4().as_bytes().to_vec();
+        let wrong_origin = post(
+            &server,
+            app,
+            &login,
+            "webauthn-public-key-create",
+            passkey_registration::passkey_registration("http://evil.example", "localhost", &challenge, &cred_id),
+        )
+        .await;
+        assert!(!wrong_origin.status_code().is_success(), "{}", wrong_origin.text());
+        let after = post(
+            &server,
+            app,
+            &login,
+            "webauthn-public-key-create",
+            passkey_registration::passkey_registration("http://localhost:5555", "localhost", &challenge, &cred_id),
+        )
+        .await;
+        assert!(
+            !after.status_code().is_success(),
+            "a spent challenge must not be answered again: {}",
+            after.text()
+        );
+
+        // Two concurrent confirmations of one challenge store one passkey.
+        let user = app.user(&server, PASSWORD).await;
+        require(app, &user, "configure_passkey").await;
+        let (login, _) = sign_in(&server, app, &client, &user).await;
+        let options: Value = post(&server, app, &login, "webauthn-public-key-create-options", json!({}))
+            .await
+            .json();
+        let public_key = options.get("publicKey").unwrap_or(&options).clone();
+        let challenge = public_key["challenge"].as_str().unwrap().to_string();
+        let cred_id = Uuid::new_v4().as_bytes().to_vec();
+        let body = passkey_registration::passkey_registration("http://localhost:5555", "localhost", &challenge, &cred_id);
+        let (first, second) = tokio::join!(
+            post(&server, app, &login, "webauthn-public-key-create", body.clone()),
+            post(&server, app, &login, "webauthn-public-key-create", body),
+        );
+        let successes = [&first, &second]
+            .iter()
+            .filter(|response| response.status_code().is_success())
+            .count();
+        assert_eq!(successes, 1, "{} / {}", first.text(), second.text());
+        let user_id: Uuid = user.id.parse().unwrap();
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM credentials WHERE user_id = $1 AND credential_type = 'webauthn-public-key-credential'",
+        )
+        .bind(user_id)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+        let recorded: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM security_events WHERE event_type = 'credential_created' AND actor_id = $1",
+        )
+        .bind(user_id)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+        assert_eq!((stored, recorded), (1, 1));
+    });
+}

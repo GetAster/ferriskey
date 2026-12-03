@@ -1733,7 +1733,16 @@ where
             return Err(CoreError::WebAuthnChallengeFailed);
         }
 
-        let passkey = match auth_session.webauthn_challenge {
+        // Claim the challenge before verifying it, as the sign-in assertions
+        // and the account page do: of two concurrent confirmations only one
+        // can store the passkey (and record it).
+        let challenge = self
+            .auth_session_repository
+            .take_webauthn_challenge(auth_session.id)
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
+        auth_session.webauthn_challenge = None;
+        let passkey = match challenge {
             Some(WebAuthnChallenge::Registration(ref pk)) => webauthn
                 .finish_passkey_registration(&input.credential, pk)
                 .map_err(|e| {
@@ -8814,12 +8823,21 @@ mod tests {
             ..auth_session_with_challenge_issued_at(&realm, session_code, Some(Utc::now()))
         };
         let loaded = session.clone();
+        let stored_challenge = session.webauthn_challenge.clone();
         Arc::get_mut(&mut builder.auth_session_repo)
             .unwrap()
             .expect_get_by_session_code()
             .returning(move |_| {
                 let session = loaded.clone();
                 Box::pin(async move { Ok(Unscoped::new(session)) })
+            });
+        Arc::get_mut(&mut builder.auth_session_repo)
+            .unwrap()
+            .expect_take_webauthn_challenge()
+            .times(1)
+            .returning(move |_| {
+                let challenge = stored_challenge.clone();
+                Box::pin(async move { Ok(challenge) })
             });
         Arc::get_mut(&mut builder.auth_session_repo)
             .unwrap()
