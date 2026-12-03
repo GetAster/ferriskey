@@ -1380,6 +1380,19 @@ mod tests {
             let foreign_session = foreign_session.to_string();
 
             let enroller = seed_user_owing_a_password_update(&server, "enrolment").await;
+            // Aster issues an enrolment challenge only when enrolment was
+            // requested ("offer optional passkeys"): the enroller owes one too.
+            sqlx::query(
+                "INSERT INTO user_required_actions (id, user_id, action, created_at) \
+                 SELECT $1, id, 'configure_passkey', NOW() FROM users \
+                 WHERE realm_id = $2 AND username = $3",
+            )
+            .bind(Uuid::new_v4())
+            .bind(ctx().realm_id)
+            .bind(&enroller)
+            .execute(&ctx().pool)
+            .await
+            .expect("insert the configure_passkey required action");
 
             let (witness_token, witness_session) =
                 step_token_and_session(&server, &enroller, FIRST_PASSWORD).await;

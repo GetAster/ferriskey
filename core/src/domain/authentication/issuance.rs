@@ -4,7 +4,7 @@ use crate::application::services::ApplicationService;
 use crate::domain::client::ports::ClientRepository;
 use crate::domain::common::entities::app_errors::CoreError;
 use crate::domain::jwt::entities::{ClaimsTyp, JwtClaim};
-use crate::domain::realm::entities::RealmScope;
+use crate::domain::realm::entities::{RealmScope, Unscoped};
 use crate::domain::realm::ports::RealmRepository;
 use crate::domain::user::ports::UserRepository;
 use chrono::Utc;
@@ -166,9 +166,10 @@ fn validate_subject(
     client: &crate::domain::client::entities::Client,
     target: &crate::domain::client::entities::Client,
 ) -> Result<(), CoreError> {
-    if user.realm_id != realm.id()
-        || client.realm_id != realm.id()
-        || target.realm_id != realm.id()
+    let outside_realm = Unscoped::new(user.clone()).in_realm(realm).is_err()
+        || Unscoped::new(client.clone()).in_realm(realm).is_err()
+        || Unscoped::new(target.clone()).in_realm(realm).is_err();
+    if outside_realm
         || !client.enabled
         || !target.enabled
         || !user.enabled

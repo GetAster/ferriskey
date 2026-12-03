@@ -8,6 +8,10 @@ mod tests {
     const MANUAL_COMPARISON: &[&str] = &[
         "core/src/application/services.rs",
         "core/src/domain/authentication/services.rs",
+        // Aster: checks the users row it has just locked inside its own
+        // transaction (a SeaORM model, not a domain entity), before deciding
+        // whether the linked service-account subject can be reused.
+        "core/src/domain/authentication/service_account.rs",
     ];
 
     const SANCTIONED: &[&str] = &[

@@ -21,7 +21,7 @@ use crate::{
                 PortalThemePages, PortalThemeSortField,
             },
             ports::PortalThemeRepository,
-            validation::REQUIRED_BLOCKS,
+            validation::required_blocks_for_settings,
         },
         realm::entities::{RealmScope, Scoped, Unscoped},
     },
@@ -161,18 +161,27 @@ fn page_holds_block(page_type: PortalPageType, block: &str) -> SimpleExpr {
         .into()
 }
 
-fn every_required_block_present() -> Condition {
-    REQUIRED_BLOCKS
+/// The blocks activation requires: the realm's settings drop the pages and
+/// inputs its authentication policy turns off (Aster), so the filter and the
+/// activation check agree.
+fn every_required_block_present(
+    settings: Option<&ferriskey_domain::realm::RealmSetting>,
+) -> Condition {
+    PortalPageType::ALL
         .iter()
-        .flat_map(|(page_type, blocks)| {
-            blocks
-                .iter()
+        .flat_map(|page_type| {
+            required_blocks_for_settings(*page_type, settings)
+                .into_iter()
                 .map(|block| page_holds_block(*page_type, block))
         })
         .fold(Condition::all(), Condition::add)
 }
 
-fn listing_select(realm_id: Uuid, filter: &PortalThemeFilter) -> Select<Entity> {
+fn listing_select(
+    realm_id: Uuid,
+    settings: Option<&ferriskey_domain::realm::RealmSetting>,
+    filter: &PortalThemeFilter,
+) -> Select<Entity> {
     Entity::find()
         .filter(Column::RealmId.eq(realm_id))
         .filter(within_naive(Column::CreatedAt, &filter.created))
@@ -187,9 +196,9 @@ fn listing_select(realm_id: Uuid, filter: &PortalThemeFilter) -> Select<Entity> 
         })
         .apply_if(filter.activatable, |select, activatable| {
             select.filter(if activatable {
-                every_required_block_present()
+                every_required_block_present(settings)
             } else {
-                every_required_block_present().not()
+                every_required_block_present(settings).not()
             })
         })
 }
@@ -254,7 +263,7 @@ impl PortalThemeRepository for PostgresPortalThemeRepository {
         scope: &RealmScope,
         request: &PageRequest<PortalThemeFilter, PortalThemeSortField>,
     ) -> Result<Page<PortalTheme>, CoreError> {
-        let select = listing_select(scope.id().into(), &request.filter);
+        let select = listing_select(scope.id().into(), scope.settings(), &request.filter);
         let (models, total) = paginate(&self.db, select, request).await.map_err(|e| {
             error!("failed to list portal themes: {e}");
             CoreError::InternalServerError
@@ -538,7 +547,7 @@ mod listing_tests {
     }
 
     fn sql(filter: &PortalThemeFilter) -> String {
-        listing_select(Uuid::nil(), filter)
+        listing_select(Uuid::nil(), None, filter)
             .build(DbBackend::Postgres)
             .to_string()
     }
