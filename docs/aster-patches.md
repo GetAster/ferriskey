@@ -460,3 +460,53 @@ Against `v0.11.0`, 40 of the 44 commits conflict (about 200 files). Three overla
 3. **Migrations.** Upstream's `20261118100000` and `20261121100000` (and others) sort between versions production has applied (`20261108200000`, `20261124120000`, `20261201120000`). sqlx 0.8.6 `Migrator::run` applies earlier-dated unapplied migrations. It fails on an applied version missing from source or on a changed checksum. So every migration already applied in production must stay byte-identical, and schema changes for decisions 1 and 2 go in new migrations. aster-idp runs fork migrations at start-up (`SchemaMigrations::Run`) and will dry-run the candidate against a copy of the production database on linbox.
 
 Rows 22 and the deferred provider-secret plan need no re-cut decision: upstream's #1897 (provider-login PKCE resume) has been in `v0.10.2` since `c2a5a51c`, and #1891 supersedes the secret plan. `main` still needs a `git merge upstream/main` (49 commits; 7 conflicted files; 10 new `api/tests/*.rs` files to move into `api/tests/it/`); it also fails `cargo deny` until then.
+
+### Release 20 candidate: rows 1–34 on `v0.11.0`
+
+`upgrade/ferriskey-v0.11.0` was cut from the `v0.11.0` tag. The 44 commits of rows 1–34 were cherry-picked with `-x`. Upstream's committed `front/src/api/api.client.ts` was kept at each pick and regenerated once at the end. Each re-cut commit carries a `Re-cut onto v0.11.0:` note above its trailer. The three owner decisions were applied as follows:
+
+1. **Signing keys.** Rows 1 and 4 run on upstream's rotation schema.
+   - `c45d371a` replaces "several signing keys per realm" (`19d1baf9`) and its clippy follow-up (`0e3b1749`). It adds a staged `next` key (`POST /keys/stage`, a `signing_key_staged` audit event, the `SIGNING_KEY_STAGE` permission), which upstream's `POST /keys/rotate` promotes.
+   - Each key carries its own algorithm, so EdDSA stays (`6dbd81df`).
+   - The new migration `20261203120000_signing_keys_on_upstream_rotation` maps existing keys onto upstream's columns. Existing `kid`s are unchanged.
+   - Two partial unique indexes enforce the rules: `jwt_keys_one_active_per_realm` (not staged) and `jwt_keys_one_next_per_realm` (staged).
+   - The console lists the `next` status.
+2. **Authentication evidence** (`5a9f9133`; follow-ups `7bcdf784`, `8af29627`, `8d70d761`, `9bb223c8`, `53ac4088`). Upstream's `verified_factors`, `authentication_factors` and `acr_loa_map` are the base. Aster's evidence travels beside them.
+   - `phr` is a built-in value that the realm map cannot remap.
+   - A passkey emits `acr` `phr`. Otherwise the context's `acr` is capped by what the evidence proves, so an email-link lineage never emits `2`, including on refresh. `amr` and `aster_auth` come from the evidence.
+   - An email link is not a first factor, so email link plus OTP stays at level 1.
+   - An essential request naming only `phr` is refused without a passkey. Upstream's essential check covers every other value.
+   - Our login-time variant is renamed `UnmetAuthenticationRequirementsDuringLogin`, beside upstream's `UnmetAuthenticationRequirements`.
+   - Discovery lists `phr` in `acr_values_supported`.
+3. **Migrations.** All 148 release-19 migrations are byte-identical. A replay of release 19's migrations followed by the 11 new ones (10 from upstream, plus `20261203120000`) applied cleanly on PostgreSQL, and every checksum matched.
+
+Other resolutions:
+
+- Embedding builder (`a8819c44`): the managed webhook repository takes upstream's cipher. Upstream's JTI, PAR and client-secret expiry tasks run under the host-controlled workers.
+- Admin admission (`0ed2dd60`): upstream's realm export/import and signing-key routes sit behind `auth_admin`.
+- Email pages (`4037bac1`, `ec052cac`, `e93df666`): they use upstream's `AuthShell`. Upstream removed `page-login.css` (#1971), which had broken the provider connection page's build.
+- utoipa and Swagger UI stay at upstream's 6.0 and 10 (`429d4a97`, `dc634871`).
+- Pick `898dcecf` (error-variant inventory) was empty and was skipped: the count lives in `c75e391e` and `ec052cac`.
+- Certificate binding (`53ac4088`):
+  - The checks moved into upstream's `validate_authorization_request`.
+  - A pushed request (PAR) carries no `cnf_x5t_s256`, so a listed client cannot use PAR.
+
+Additions on the branch:
+
+- `c0b4189a`: upstream's realm export must classify every table, and `email_link_browsers` is left out on purpose.
+- `b98c3c6c`: regenerated API client; the console shows staged keys and the `signing_key_staged` event.
+- `db5dd3be`: `pin-project-lite` moves from 0.2.17 (yanked, which `cargo deny` refuses; upstream's lockfile pins it) to 0.2.19.
+- `179f5fd3` clears the failures carried since release 16:
+  - The realm-scope ratchet: trusted issuance uses `Unscoped::in_realm`, and the service-account check joins the frozen list with its reason.
+  - Portal-theme `activatable=true`: the filter now applies the realm's settings, as activation does.
+  - The trident enrolment test: the enroller now owes `configure_passkey`.
+- `1c76e466`: Clippy clean.
+
+Validation at `1c76e466`, against PostgreSQL:
+
+- `sh/rust-tests.sh` with `--include-ignored`: 171 binaries passed, 2,486 tests, none failed. Skipped as before: sso_08, sso_11 and `creates_client_with_realm_default_scopes_assigned`.
+- The core library binary passed alone: 1,546 tests, none failed, with `creates_client_with_realm_default_scopes_assigned` skipped as before. Run concurrently with the other binaries, its database fixtures timed out on the connection pool through the tunnel to the test database.
+- All-target, all-feature Clippy is clean, and `cargo deny` is clean.
+- Frontend: lint has 0 errors, the type check and build pass, and all 294 tests pass.
+
+Next: aster-idp's exact-pin gate and a dry run of the migrations against a copy of the production database on linbox, then tag `aster-ferriskey-v0.11.0-1`.
