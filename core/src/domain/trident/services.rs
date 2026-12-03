@@ -1746,10 +1746,21 @@ where
             webauthn_rs::prelude::Credential::from(passkey.clone()).backup_eligible,
         );
 
-        self.credential_repository
+        let credential = self
+            .credential_repository
             .create_webauthn_credential(user.id, passkey)
             .await
             .map_err(|_| CoreError::InternalServerError)?;
+        self.security_event_repository
+            .store_event(crate::domain::credential::passkey_enrolled_event(
+                user.realm_id,
+                user.id,
+                credential.id,
+                "sign_in",
+            ))
+            .await
+            .map_err(|err| warn!(user_id = %user.id, "Failed to store a CredentialCreated security event: {err}"))
+            .ok();
 
         // Clearing the action is what closes the enrolment window checked above, so a
         // failure here is worth a trace rather than being swallowed outright.
@@ -3174,11 +3185,26 @@ where
         }
         // Consume once before issuing any continuation or authorization code. The
         // repository verifies the email captured at send time, never a changed address.
-        let user_id = self
+        let consumed = self
             .magic_link_repository
             .consume(magic_link.magic_token_id)
             .await?
             .ok_or(CoreError::InvalidMagicLink)?;
+        let user_id = consumed.user_id;
+        if consumed.account_created {
+            match self
+                .user_repository
+                .get_by_id(user_id)
+                .await
+                .and_then(|user| user.in_realm(&scope))
+            {
+                Ok(user) => self.admission.record_account_created(user.get()).await,
+                Err(err) => warn!(
+                    user_id = %user_id,
+                    "Failed to load an account an email link created, for its audit event: {err}"
+                ),
+            }
+        }
         self.record_factor(&mut auth_session, user_id, AuthenticationFactor::MagicLink)
             .await?;
         let evidence = AuthenticationEvidence::new(AuthenticationProof::EmailLink);
@@ -6624,7 +6650,14 @@ mod tests {
             .expect_consume()
             .returning({
                 let user_id = user.id;
-                move |_| Box::pin(async move { Ok(Some(user_id)) })
+                move |_| {
+                    Box::pin(async move {
+                        Ok(Some(crate::domain::trident::ports::ConsumedMagicLink {
+                            user_id,
+                            account_created: false,
+                        }))
+                    })
+                }
             });
         Arc::get_mut(&mut builder.user_required_action_repo)
             .unwrap()

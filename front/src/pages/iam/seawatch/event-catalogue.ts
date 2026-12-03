@@ -46,6 +46,7 @@ export const catalogedEventTypes: Record<SecurityEventType, true> = {
   account_selected: true,
   account_selection_denied: true,
   device_session_created: true,
+  credential_created: true,
   unknown: true,
 }
 
@@ -72,6 +73,7 @@ const credentialEvents: SecurityEventType[] = [
   'password_reset_completed',
   'password_imported',
   'user_email_verified',
+  'credential_created',
 ]
 
 const administrationEvents: SecurityEventType[] = [

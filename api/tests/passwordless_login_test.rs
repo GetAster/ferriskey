@@ -63,9 +63,12 @@ fn passwordless_signup_verifies_the_delivered_email_and_resumes_once() {
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM credentials WHERE user_id=$1")
             .bind(user_id).fetch_one(&app.pool).await.unwrap();
         assert_eq!(count,0,"signup never creates a bootstrap password");
+        assert_eq!(user_created_events(app, user_id).await, 1,
+            "an account an email link creates is audited as registration's are");
         let replay = server.get(&app.path("/login-actions/verify-magic-link"))
             .add_cookie(session).add_query_param("token_id",token_id.to_string()).add_query_param("magic_token","test-mail-secret").await;
         assert!(!replay.status_code().is_success());
+        assert_eq!(user_created_events(app, user_id).await, 1, "a replay creates nothing");
 
         // Use another address to avoid the intentional per-recipient cooldown.
         let email = format!("existing-{}@example.com", Uuid::new_v4());
@@ -91,6 +94,18 @@ fn passwordless_signup_verifies_the_delivered_email_and_resumes_once() {
             .bind(user_id).fetch_one(&app.pool).await.unwrap();
         assert!(!verified);
     });
+}
+
+/// `user_created` events naming one account.
+async fn user_created_events(app: &common::TestApp, user_id: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM security_events WHERE realm_id=$1 AND event_type='user_created' AND target_id=$2 AND actor_id=$2",
+    )
+    .bind(app.realm_id)
+    .bind(user_id)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap()
 }
 
 /// Rows the audit log holds for one client address, oldest first.

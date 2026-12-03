@@ -4948,6 +4948,37 @@ where
 
     /// The account's passkey rule. See
     /// [`LoginAdmissionPort::account_passkey_rule`].
+    /// The `user_created` security event and `user.created` webhook for a new
+    /// account. Failures are logged: the account already exists.
+    pub(crate) async fn record_user_created(&self, user: &User) {
+        self.security_event_repository
+            .store_event(
+                SecurityEvent::new(
+                    user.realm_id,
+                    SecurityEventType::UserCreated,
+                    EventStatus::Success,
+                    user.id,
+                )
+                .with_target("user".to_string(), user.id, None),
+            )
+            .await
+            .map_err(|err| warn!("Failed to store UserCreated security event: {}", err))
+            .ok();
+
+        self.webhook_repository
+            .notify(
+                user.realm_id,
+                WebhookPayload::new(
+                    WebhookTrigger::UserCreated,
+                    user.realm_id.into(),
+                    Some(user.clone()),
+                ),
+            )
+            .await
+            .map_err(|err| warn!("Failed to notify UserCreated webhook: {}", err))
+            .ok();
+    }
+
     pub(crate) async fn account_passkey_rule_before(
         &self,
         realm_id: RealmId,
@@ -5963,6 +5994,10 @@ where
             .await
     }
 
+    async fn record_account_created(&self, user: &User) {
+        self.record_user_created(user).await;
+    }
+
     async fn admit(&self, input: AdmitLoginInput) -> Result<LoginAdmission, CoreError> {
         let client = self
             .client_repository
@@ -6894,32 +6929,7 @@ where
                 return Err(err);
             }
 
-            self.security_event_repository
-                .store_event(
-                    SecurityEvent::new(
-                        realm.id,
-                        SecurityEventType::UserCreated,
-                        EventStatus::Success,
-                        user.id,
-                    )
-                    .with_target("user".to_string(), user.id, None),
-                )
-                .await
-                .map_err(|err| warn!("Failed to store UserCreated security event: {}", err))
-                .ok();
-
-            self.webhook_repository
-                .notify(
-                    realm.id,
-                    WebhookPayload::new(
-                        WebhookTrigger::UserCreated,
-                        realm.id.into(),
-                        Some(user.clone()),
-                    ),
-                )
-                .await
-                .map_err(|err| warn!("Failed to notify UserCreated webhook: {}", err))
-                .ok();
+            self.record_user_created(&user).await;
 
             return Ok(RegisterUserOutput::PendingAction {
                 message: "Please check your email to verify your account.".to_string(),
@@ -6927,32 +6937,7 @@ where
             });
         }
 
-        self.security_event_repository
-            .store_event(
-                SecurityEvent::new(
-                    realm.id,
-                    SecurityEventType::UserCreated,
-                    EventStatus::Success,
-                    user.id,
-                )
-                .with_target("user".to_string(), user.id, None),
-            )
-            .await
-            .map_err(|err| warn!("Failed to store UserCreated security event: {}", err))
-            .ok();
-
-        self.webhook_repository
-            .notify(
-                realm.id,
-                WebhookPayload::new(
-                    WebhookTrigger::UserCreated,
-                    realm.id.into(),
-                    Some(user.clone()),
-                ),
-            )
-            .await
-            .map_err(|err| warn!("Failed to notify UserCreated webhook: {}", err))
-            .ok();
+        self.record_user_created(&user).await;
 
         let pending_step = self
             .resolve_pending_auth_step(

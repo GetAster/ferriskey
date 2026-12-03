@@ -379,6 +379,7 @@ where
         // 5. Create IdP link
         self.create_idp_link(&user, idp, user_info, access_token)
             .await?;
+        self.admission.record_account_created(&user).await;
 
         log_branch("new_user");
         Ok((Some(user), true, None))
@@ -2080,6 +2081,102 @@ mod tests {
         assert!(pending_connection_session(original.clone(), Uuid::new_v4(), deadline).is_err());
         original.authenticated = true;
         assert!(pending_connection_session(original, user, deadline).is_err());
+    }
+
+    /// A trusted provider sign-up creates the account and records it once, as
+    /// registration does (`user_created` and the `user.created` webhook).
+    #[tokio::test]
+    async fn a_trusted_provider_sign_up_records_the_new_account() {
+        use crate::domain::{
+            client::ports::{MockClientRepository, MockRedirectUriRepository},
+            common::services::tests::{create_test_realm_with_name, create_test_user},
+            realm::ports::MockRealmRepository,
+            user::ports::MockUserRepository,
+        };
+        use ferriskey_abyss::identity_provider::{
+            IdentityProviderCreationConfig,
+            broker::ports::{MockBrokerAuthSessionRepository, MockIdentityProviderLinkRepository},
+            ports::MockIdentityProviderRepository,
+        };
+        let realm = create_test_realm_with_name("test");
+        let user = create_test_user(realm.id);
+        let scope = RealmScope::from_realm(realm.clone());
+        let provider = IdentityProvider::new(IdentityProviderCreationConfig {
+            realm_id: realm.id,
+            alias: "google".into(),
+            provider_id: "oidc".into(),
+            enabled: true,
+            display_name: None,
+            first_broker_login_flow_alias: None,
+            post_broker_login_flow_alias: None,
+            store_token: false,
+            add_read_token_role_on_create: false,
+            trust_email: true,
+            link_only: false,
+            config: serde_json::from_value(serde_json::json!({})).unwrap(),
+        });
+        let provider = Unscoped::new(provider).in_realm(&scope).unwrap();
+        let mut links = MockIdentityProviderLinkRepository::new();
+        links
+            .expect_get_by_provider_and_external_id()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        links.expect_create().times(1).returning(|request| {
+            Box::pin(async move {
+                Ok(IdentityProviderLink {
+                    id: Uuid::new_v4(),
+                    user_id: request.user_id,
+                    identity_provider_id: request.identity_provider_id.into(),
+                    identity_provider_user_id: request.identity_provider_user_id,
+                    identity_provider_username: request.identity_provider_username,
+                    token: None,
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                })
+            })
+        });
+        let mut users = MockUserRepository::new();
+        users
+            .expect_get_by_email()
+            .returning(|_, _| Box::pin(async { Ok(None) }));
+        let created_user = user.clone();
+        users.expect_create_user().times(1).returning(move |_| {
+            let created_user = created_user.clone();
+            Box::pin(async move { Ok(created_user) })
+        });
+        let mut admission = MockLoginAdmissionPort::new();
+        let expected = user.id;
+        admission
+            .expect_record_account_created()
+            .withf(move |recorded| recorded.id == expected)
+            .times(1)
+            .returning(|_| Box::pin(async {}));
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+        let service = BrokerServiceImpl::new(
+            Arc::new(MockRealmRepository::new()),
+            Arc::new(MockIdentityProviderRepository::new()),
+            Arc::new(MockBrokerAuthSessionRepository::new()),
+            Arc::new(links),
+            Arc::new(MockClientRepository::new()),
+            Arc::new(MockRedirectUriRepository::new()),
+            Arc::new(users),
+            Arc::new(MockAuthSessionRepository::new()),
+            Arc::new(NoOAuthRequests),
+            Arc::new(admission),
+            FlowRecorder::new(sender),
+        );
+        let info = BrokeredUserInfo {
+            subject: "google:subject".into(),
+            email: user.email.clone(),
+            email_verified: Some(true),
+            ..Default::default()
+        };
+        let (found, created, pending) = service
+            .find_or_create_user(&scope, &provider, &info, None)
+            .await
+            .unwrap();
+        assert_eq!(found.unwrap().id, user.id);
+        assert!(created);
+        assert!(pending.is_none());
     }
 
     #[tokio::test]

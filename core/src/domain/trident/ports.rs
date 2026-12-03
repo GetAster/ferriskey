@@ -460,6 +460,14 @@ pub trait TridentService: Send + Sync {
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 }
 
+/// A consumed email-link proof: the account it signs in to, and whether
+/// redeeming it created that account (an email-link or provider sign-up).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConsumedMagicLink {
+    pub user_id: Uuid,
+    pub account_created: bool,
+}
+
 #[cfg_attr(test, mockall::automock)]
 pub trait MagicLinkRepository: Send + Sync {
     #[allow(clippy::too_many_arguments)]
@@ -486,11 +494,11 @@ pub trait MagicLinkRepository: Send + Sync {
     ) -> impl Future<Output = Result<(), CoreError>> + Send;
 
     /// Atomically consume a live proof, create/link its account when requested,
-    /// and return the committed user ID. None means no state change was committed.
+    /// and return the committed user. None means no state change was committed.
     fn consume(
         &self,
         magic_token_id: Uuid,
-    ) -> impl Future<Output = Result<Option<Uuid>, CoreError>> + Send;
+    ) -> impl Future<Output = Result<Option<ConsumedMagicLink>, CoreError>> + Send;
 
     fn decline_provider_link(
         &self,

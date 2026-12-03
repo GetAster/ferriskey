@@ -123,6 +123,7 @@ mod tests {
         SecurityEventType::AccountSelected,
         SecurityEventType::AccountSelectionDenied,
         SecurityEventType::DeviceSessionCreated,
+        SecurityEventType::CredentialCreated,
         SecurityEventType::SigningKeyStaged,
         SecurityEventType::SigningKeyRotated,
         SecurityEventType::SigningKeyRevoked,
@@ -195,6 +196,7 @@ mod tests {
                 | SecurityEventType::AccountSelected
                 | SecurityEventType::AccountSelectionDenied
                 | SecurityEventType::DeviceSessionCreated
+                | SecurityEventType::CredentialCreated
                 | SecurityEventType::SigningKeyStaged
                 | SecurityEventType::SigningKeyRotated
                 | SecurityEventType::SigningKeyRevoked

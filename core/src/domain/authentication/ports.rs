@@ -511,4 +511,10 @@ pub trait LoginAdmissionPort: Send + Sync {
         user_id: Uuid,
         registered_before: Option<chrono::DateTime<chrono::Utc>>,
     ) -> impl Future<Output = Result<PasskeyRule, CoreError>> + Send;
+
+    /// Records an account created outside registration (an email link or a
+    /// provider sign-up) as registration does: the `user_created` security
+    /// event and the `user.created` webhook. A failure is logged, never
+    /// returned: the account already exists.
+    fn record_account_created(&self, user: &User) -> impl Future<Output = ()> + Send;
 }

@@ -116,6 +116,11 @@ pub enum SecurityEventType {
     #[serde(rename = "device_session_created")]
     DeviceSessionCreated,
 
+    /// A credential was added to an account: for now a passkey, enrolled at
+    /// sign-in or from the account page.
+    #[serde(rename = "credential_created")]
+    CredentialCreated,
+
     #[serde(rename = "signing_key_staged")]
     SigningKeyStaged,
 
@@ -180,6 +185,7 @@ impl SecurityEventType {
             "account_selected" => Self::AccountSelected,
             "account_selection_denied" => Self::AccountSelectionDenied,
             "device_session_created" => Self::DeviceSessionCreated,
+            "credential_created" => Self::CredentialCreated,
             "signing_key_staged" => Self::SigningKeyStaged,
             "signing_key_rotated" => Self::SigningKeyRotated,
             "signing_key_revoked" => Self::SigningKeyRevoked,
@@ -235,6 +241,7 @@ impl Display for SecurityEventType {
             SecurityEventType::AccountSelected => write!(f, "account_selected"),
             SecurityEventType::AccountSelectionDenied => write!(f, "account_selection_denied"),
             SecurityEventType::DeviceSessionCreated => write!(f, "device_session_created"),
+            SecurityEventType::CredentialCreated => write!(f, "credential_created"),
             SecurityEventType::SigningKeyStaged => write!(f, "signing_key_staged"),
             SecurityEventType::SigningKeyRotated => write!(f, "signing_key_rotated"),
             SecurityEventType::SigningKeyRevoked => write!(f, "signing_key_revoked"),

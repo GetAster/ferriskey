@@ -131,6 +131,11 @@ fn provider_link_requires_same_browser_and_consumes_once_before_login() {
             .await;
         assert_eq!(verified.status_code(), 200, "{}", verified.text());
         assert_eq!(links(&f).await, 1);
+        assert_eq!(
+            self_created_events(&f).await,
+            0,
+            "connecting a provider creates no account"
+        );
         let is_verified: bool = sqlx::query_scalar("SELECT email_verified FROM users WHERE id=$1")
             .bind(f.user)
             .fetch_one(&app.pool)
@@ -303,8 +308,26 @@ fn untrusted_provider_registration_creates_nothing_until_same_browser_proof() {
             .await
             .unwrap();
         assert!(verified);
+        assert_eq!(
+            self_created_events(&f).await,
+            1,
+            "the confirmed sign-up is audited"
+        );
         assert!(!redeem(&f).await);
+        assert_eq!(self_created_events(&f).await, 1);
     });
+}
+
+/// `user_created` events the account itself is the actor of, as sign-up
+/// records them (an administrator's creation names the administrator).
+async fn self_created_events(f: &Fixture) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM security_events WHERE event_type='user_created' AND target_id=$1 AND actor_id=$1",
+    )
+    .bind(f.user)
+    .fetch_one(&app().pool)
+    .await
+    .unwrap()
 }
 
 #[test]

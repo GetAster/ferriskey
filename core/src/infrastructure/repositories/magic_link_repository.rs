@@ -10,7 +10,10 @@ use crate::{
     domain::{
         common::{entities::app_errors::CoreError, generate_uuid_v7},
         crypto::HashResult,
-        trident::{entities::MagicLink, ports::MagicLinkRepository},
+        trident::{
+            entities::MagicLink,
+            ports::{ConsumedMagicLink, MagicLinkRepository},
+        },
     },
     entity::magic_links::{
         ActiveModel as MagicLinkActiveModel, Column as MagicLinkColumn, Entity as MagicLinkEntity,
@@ -123,7 +126,7 @@ impl MagicLinkRepository for PostgresMagicLinkRepository {
         Ok(())
     }
 
-    async fn consume(&self, token_id: Uuid) -> Result<Option<Uuid>, CoreError> {
+    async fn consume(&self, token_id: Uuid) -> Result<Option<ConsumedMagicLink>, CoreError> {
         let tx = self
             .db
             .begin()
@@ -156,6 +159,7 @@ impl MagicLinkRepository for PostgresMagicLinkRepository {
             }
         }
         let mut user_id = link.user_id;
+        let mut account_created = false;
         if let Some(raw_intent) = link.provider_link {
             let intent: crate::domain::abyss::identity_provider::broker::ProviderLinkIntent =
                 serde_json::from_value(raw_intent).map_err(|_| CoreError::InvalidMagicLink)?;
@@ -187,6 +191,7 @@ impl MagicLinkRepository for PostgresMagicLinkRepository {
                     return Ok(None);
                 }
                 user_id = Some(intent.user_id);
+                account_created = true;
             } else if Some(intent.user_id) != link.user_id {
                 return Ok(None);
             }
@@ -239,6 +244,7 @@ impl MagicLinkRepository for PostgresMagicLinkRepository {
                 return Ok(None);
             }
             user_id = Some(new_user_id);
+            account_created = true;
         }
         let Some(target_user_id) = user_id else {
             return Ok(None);
@@ -263,7 +269,10 @@ impl MagicLinkRepository for PostgresMagicLinkRepository {
         tx.commit()
             .await
             .map_err(|_| CoreError::InternalServerError)?;
-        Ok(Some(target_user_id))
+        Ok(Some(ConsumedMagicLink {
+            user_id: target_user_id,
+            account_created,
+        }))
     }
 
     async fn decline_provider_link(

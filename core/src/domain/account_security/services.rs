@@ -790,10 +790,23 @@ where
                 CoreError::WebAuthnChallengeFailed
             })?;
 
-        self.credential_repository
+        let credential = self
+            .credential_repository
             .create_webauthn_credential(target, passkey)
             .await
             .map_err(|_| CoreError::CreateCredentialError)?;
+        if let Err(err) = self
+            .security_event_repository
+            .store_event(crate::domain::credential::passkey_enrolled_event(
+                scope.id(),
+                target,
+                credential.id,
+                "account",
+            ))
+            .await
+        {
+            warn!(user_id = %target, "Failed to store a CredentialCreated security event: {err}");
+        }
 
         if let Err(e) = self
             .user_required_action_repository

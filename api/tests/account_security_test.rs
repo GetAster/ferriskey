@@ -23,6 +23,9 @@
 ///   DATABASE_NAME     = ferriskey
 ///   DATABASE_USER     = ferriskey
 ///   DATABASE_PASSWORD = ferriskey
+#[path = "support/passkey_registration.rs"]
+mod passkey_registration;
+
 #[cfg(test)]
 mod tests {
     use ferriskey_core::domain::common::PasswordHashingCost;
@@ -997,6 +1000,71 @@ mod tests {
                 ),
                 "the refused confirmation must not have registered a passkey: {body}"
             );
+        });
+    }
+
+    /// A passkey added from the account page records `credential_created`,
+    /// naming the new credential and no key material.
+    #[test]
+    #[ignore = "requires PostgreSQL — run with: cargo test -p ferriskey-api --test account_security_test -- --ignored"]
+    fn adding_a_passkey_from_the_account_page_is_audited() {
+        let srv = server();
+        let realm = realm();
+        rt().block_on(async {
+            let admin = admin_token(&srv, &realm).await;
+            let user = create_test_user_and_login(&srv, &realm, &admin).await;
+            let elevation_id = elevate(&srv, &realm, &user.token, INITIAL_PASSWORD).await;
+
+            let options = srv
+                .post(&format!("/realms/{}/users/me/passkeys/options", realm))
+                .add_header("Authorization", auth_header(&user.token))
+                .json(&json!({ "elevation_id": elevation_id }))
+                .await;
+            assert_eq!(options.status_code(), 200, "{}", options.text());
+            let options: Value = options.json();
+            let public_key = options.get("publicKey").unwrap_or(&options);
+            let challenge = public_key["challenge"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{options}"));
+            let rp_id = public_key["rp"]["id"].as_str().unwrap_or("localhost");
+
+            let cred_id = Uuid::new_v4().as_bytes().to_vec();
+            let confirmed = srv
+                .post(&format!("/realms/{}/users/me/passkeys", realm))
+                .add_header("Authorization", auth_header(&user.token))
+                .json(&json!({
+                    "elevation_id": elevation_id,
+                    "credential": crate::passkey_registration::passkey_registration(
+                        "http://localhost:5555", rp_id, challenge, &cred_id,
+                    ),
+                }))
+                .await;
+            assert!(
+                confirmed.status_code().is_success(),
+                "{}",
+                confirmed.text()
+            );
+
+            let user_id: Uuid = user.id.parse().expect("user id");
+            let credential_id: Uuid = sqlx::query_scalar(
+                "SELECT id FROM credentials WHERE user_id = $1 AND credential_type = 'webauthn-public-key-credential'",
+            )
+            .bind(user_id)
+            .fetch_one(pool())
+            .await
+            .expect("the passkey is stored");
+            let events: Vec<(Option<Uuid>, Value)> = sqlx::query_as(
+                "SELECT target_id, COALESCE(details, '{}'::jsonb) FROM security_events \
+                 WHERE event_type = 'credential_created' AND actor_id = $1",
+            )
+            .bind(user_id)
+            .fetch_all(pool())
+            .await
+            .expect("audit rows");
+            assert_eq!(events.len(), 1, "{events:?}");
+            assert_eq!(events[0].0, Some(credential_id));
+            assert_eq!(events[0].1["via"], "account");
+            assert_eq!(events[0].1["credential_type"], "webauthn-public-key-credential");
         });
     }
 }

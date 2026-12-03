@@ -1,4 +1,6 @@
 mod common;
+#[path = "support/passkey_registration.rs"]
+mod passkey_registration;
 
 use axum::http::HeaderValue;
 use common::{ClientSpec, SeededClient, SeededUser, TestApp, app, authorize, rt};
@@ -318,5 +320,61 @@ fn a_password_update_hands_over_to_the_next_required_action() {
             redirect_with_code(&body),
             "the login must end once every action is done: {body}"
         );
+    });
+}
+
+/// Enrolling a passkey the login asked for records `credential_created`,
+/// naming the new credential and no key material.
+#[test]
+#[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test required_action_flow_test -- --ignored"]
+fn enrolling_a_passkey_at_sign_in_is_audited() {
+    let app = app();
+    rt().block_on(async {
+        let server = app.server();
+        let client = app.client(ClientSpec::public()).await;
+        let user = app.user(&server, PASSWORD).await;
+        require(app, &user, "configure_passkey").await;
+        let (login, body) = sign_in(&server, app, &client, &user).await;
+        assert_eq!(body["status"], "RequiresActions", "{body}");
+
+        let options = post(&server, app, &login, "webauthn-public-key-create-options", json!({})).await;
+        assert_eq!(options.status_code(), 200, "{}", options.text());
+        let options: Value = options.json();
+        let public_key = options.get("publicKey").unwrap_or(&options);
+        let challenge = public_key["challenge"].as_str().unwrap_or_else(|| panic!("{options}"));
+        let rp_id = public_key["rp"]["id"].as_str().unwrap_or("localhost");
+
+        let cred_id = Uuid::new_v4().as_bytes().to_vec();
+        let enrolled = post(
+            &server,
+            app,
+            &login,
+            "webauthn-public-key-create",
+            passkey_registration::passkey_registration("http://localhost:5555", rp_id, challenge, &cred_id),
+        )
+        .await;
+        assert_eq!(enrolled.status_code(), 200, "{}", enrolled.text());
+
+        let user_id: Uuid = user.id.parse().unwrap();
+        let credential_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM credentials WHERE user_id = $1 AND credential_type = 'webauthn-public-key-credential'",
+        )
+        .bind(user_id)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the passkey is stored");
+        let events: Vec<(Option<Uuid>, Option<Uuid>, Value)> = sqlx::query_as(
+            "SELECT actor_id, target_id, COALESCE(details, '{}'::jsonb) FROM security_events \
+             WHERE realm_id = $1 AND event_type = 'credential_created' AND actor_id = $2",
+        )
+        .bind(app.realm_id)
+        .bind(user_id)
+        .fetch_all(&app.pool)
+        .await
+        .unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].1, Some(credential_id));
+        assert_eq!(events[0].2["via"], "sign_in");
+        assert_eq!(events[0].2["credential_type"], "webauthn-public-key-credential");
     });
 }
