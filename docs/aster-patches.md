@@ -19,9 +19,9 @@ Aster runs FerrisKey as the engine of `aster-idp`, Aster's identity provider. Th
 
 Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c951` (rows 32–34). It was affected by upstream advisories GHSA-6rrv-6jqc-x2px, GHSA-8pcj-7r68-hcpr and GHSA-6764-7226-gjxj and failed `cargo deny`; release 19 replaced it.
 
-Deployed: `aster-ferriskey-v0.11.0-2` at `463eb475807894d3c78d69deb97d93bd7b908e70` on `upgrade/ferriskey-v0.11.0`, review fixes on upstream `v0.11.0`, live since 2026-12-03. See "Release 21 live".
+Deployed: `aster-ferriskey-v0.11.0-3` at `e7e47bbf67d061857f4ceb548b612be3d15d4f0c` on `upgrade/ferriskey-v0.11.0`, the two audit gaps on top of release 21, live since 2026-12-04 01:24 UTC. See "Release 22 live".
 
-Published, awaiting deployment: `aster-ferriskey-v0.11.0-3` at `e7e47bbf67d061857f4ceb548b612be3d15d4f0c` on `upgrade/ferriskey-v0.11.0`. aster-idp deploys after its owner approves. See "Release 22 published".
+Previous: `aster-ferriskey-v0.11.0-2` at `463eb475807894d3c78d69deb97d93bd7b908e70` on `upgrade/ferriskey-v0.11.0`, review fixes on upstream `v0.11.0`, live from 2026-12-03 until 2026-12-04 01:24 UTC. See "Release 21 live".
 
 Previous: `aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203` on `upgrade/ferriskey-v0.11.0`, rows 1–34 on upstream `v0.11.0`, live from 2026-12-03 about 14:05 UTC. See "Release 20 live".
 
@@ -729,3 +729,14 @@ Deployment waits for aster-idp's owner, and the console image is rebuilt from th
 - an email-link sign-up records one `user_created` (and `user.created` if subscribed);
 - enrolling a passkey at sign-in records one `credential_created` with `via` `sign_in`, and adding one from the account page one with `via` `account`;
 - a federated first sign-in records `user_created`, if a test provider account is available.
+
+### Release 22 live
+
+Live since 2026-12-04 01:24 UTC, after aster-idp's owner approved, deployed with aster-idp `b74b8c2` pinned to `aster-ferriskey-v0.11.0-3` and portal_infra `a0d37dd`. Startup applied no migration.
+
+**Live checks** (reported by aster-idp):
+
+- **Email-link sign-up** of a fresh address recorded exactly one `user_created`, with actor and target both the new user. The `user.created` webhook could not be checked: production has no webhooks configured.
+- **Passkey enrolled at the post-sign-in offer** recorded exactly one `credential_created`: actor the user, target the new credential row, details `{"via":"sign_in","credential_type":"webauthn-public-key-credential"}`. One credential row was stored. Tokens carried `acr` `1`, `amr` `["otp"]`, method `email_link`, unchanged after refresh.
+- **Passkey added from the account page** (`via` `account`): not checked yet. The console at `auth.getaster.now` served the stock nginx welcome page on every route. The cause is on the deploy side, not in this release: the patched console image (built `FROM` the fork's webapp image, then `apk add --upgrade nginx=1.31.9-r1`) overwrites `/usr/share/nginx/html/index.html` with nginx's default page. The `-2-nginx1.31.9` image has the same fault; the plain `-2` and `-3` images are correct. aster-idp has raised it with its owner.
+- **Federated first sign-in**: skipped, no test provider account.
