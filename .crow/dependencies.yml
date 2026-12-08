@@ -1,0 +1,43 @@
+# Dependency security for the pushed or requested commit.
+# Translated from Forgejo .forgejo/workflows/security.yml, job `dependencies`
+# (runs-on aster-forge-linux-x64, timeout-minutes 20). Crow has no per-job
+# timeout; the repository-wide timeout applies. The weekly scan of main and the
+# deployed upgrade branch is dependencies-scheduled.yml.
+#
+# The repository is public on Forge, so the checkout needs no token, and push
+# pipelines (which receive no organisation secrets) work. Crow's own clone is
+# skipped as in every Aster Crow workflow: see portal_infra CROW_CI.md.
+
+when:
+  - event: push
+    branch: main
+  - event: manual
+
+labels:
+  pool: phvie
+
+skip_clone: true
+
+variables:
+  _image: &image forge.emrul.dev/aster/aster-ci@sha256:d6e92bc24b76bc6cce031bdc4301e8b54245e625b27a15c8d4fcbd195fcdcdd4
+  _env: &env
+    CARGO_HOME: /cache/cargo
+    RUSTC_WRAPPER: ""
+
+steps:
+  - name: Check out the pipeline commit
+    image: *image
+    commands:
+      - |
+        set -eu
+        git init -q .
+        git remote add origin "$$CI_REPO_CLONE_URL"
+        git fetch -q --no-tags --depth 1 origin "$$CI_COMMIT_SHA"
+        git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+        test "$$(git rev-parse HEAD)" = "$$CI_COMMIT_SHA"
+  - name: Check advisories and dependency policy
+    image: *image
+    environment:
+      <<: *env
+    commands:
+      - sh scripts/ci/crow-cargo-deny.sh

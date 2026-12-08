@@ -1,0 +1,50 @@
+# Weekly dependency security scan of main and of the upgrade branch the
+# deployed aster-idp build comes from. Translated from the Forgejo schedule of
+# .forgejo/workflows/security.yml (cron `17 6 * * 1`, matrix over the refs).
+#
+# Crow schedules are server-side: the cron `dependencies-weekly` on branch main
+# is registered in phvie tasks/crow_ci.py (CRONS). This file is read from main,
+# and each matrix entry checks out its branch tip, so the upgrade branch needs
+# no Crow configuration of its own. When a new upgrade line is cut, change
+# REF here (and the ledger's branch model).
+
+when:
+  - event: cron
+    cron: dependencies-weekly
+    branch: main
+  - event: manual
+    evaluate: 'SCHEDULED == "1"'
+
+matrix:
+  REF:
+    - main
+    - upgrade/ferriskey-v0.11.0
+
+labels:
+  pool: phvie
+
+skip_clone: true
+
+variables:
+  _image: &image forge.emrul.dev/aster/aster-ci@sha256:d6e92bc24b76bc6cce031bdc4301e8b54245e625b27a15c8d4fcbd195fcdcdd4
+  _env: &env
+    CARGO_HOME: /cache/cargo
+    RUSTC_WRAPPER: ""
+
+steps:
+  - name: Check out the branch tip
+    image: *image
+    commands:
+      - |
+        set -eu
+        git init -q .
+        git remote add origin "$$CI_REPO_CLONE_URL"
+        git fetch -q --no-tags --depth 1 origin "refs/heads/${REF}"
+        git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+        echo "${REF} at $$(git rev-parse HEAD)"
+  - name: Check advisories and dependency policy
+    image: *image
+    environment:
+      <<: *env
+    commands:
+      - sh scripts/ci/crow-cargo-deny.sh
