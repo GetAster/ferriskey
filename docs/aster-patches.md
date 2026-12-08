@@ -753,3 +753,15 @@ The dependency-security check moved from Forgejo Actions (`.forgejo/workflows/se
 - Forgejo Actions are disabled on the repository, so pushes to the upgrade branches, which still carry the old Forgejo file, start nothing. **Keep them off:** without `.forgejo/workflows/`, Forgejo falls back to upstream's `.github/workflows/`. The cutover push queued five such runs (docker, i18n-parity, pre-commit, scorecard, supply-chain; runs 1166–1170, `ubuntu-*` labels no Aster runner serves) just before Actions were disabled; they were cancelled in the Forgejo database.
 
 Evidence: Crow pipeline 4 (`crow-ci` `65343c50`) ran both workflows on `pool=phvie` and reported the same result Forgejo would. `main` fails, as it has on Forgejo since 2026-11-16 (it is behind upstream). `upgrade/ferriskey-v0.11.0` fails on three `serde_json` 1.0.154 advisories published after release 22 (RUSTSEC-2026-0649, -0650, -0659; fixed in 1.0.156/1.0.157), handled as release 23.
+
+## Release 23 candidate: `serde_json` advisories — 2026-12-08
+
+`upgrade/ferriskey-v0.11.0` at `e0e0a74b2b7b26cd6b17d3f6ec4a1773c7222f3a`: a lockfile-only bump of `serde_json` 1.0.154 → 1.0.157, found by the first Crow run (see "CI on Crow"). It fixes three advisories published after release 22:
+
+- RUSTSEC-2026-0649, -0650 and -0659: `RawValue` from a map skipping JSON validation, stack overflow parsing a `Value` from untrusted input, and a non-UTF-8 error message for a `bool` map key.
+
+No other package moved. `cargo deny --locked check` passes (advisories, bans, licenses, sources).
+
+**Validation:** `sh/rust-tests.sh` with `--include-ignored`, 6 jobs: 171 of 172 binaries passed outright. In the core library binary, 1,546 passed and `auth_session_repository::tests::completing_with_evidence_writes_it_only_on_an_open_unissued_request_of_that_user` failed once with `authenticated_at` one second apart (the test compares against a clock read that crossed a second boundary). It passed alone. It is a timing flake in the test, not related to this change.
+
+aster-idp builds from its own `Cargo.lock`, so it must also move `serde_json` to 1.0.157 when it pins this revision.
