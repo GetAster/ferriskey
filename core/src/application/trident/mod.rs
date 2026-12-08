@@ -1,3 +1,9 @@
+use std::{future::Future, time::Duration};
+
+use ferriskey_domain::common::request_origin;
+use tokio::time::{Instant, sleep_until, timeout};
+use tracing::warn;
+
 use crate::{
     ApplicationService,
     domain::{
@@ -18,6 +24,27 @@ use crate::{
         },
     },
 };
+
+const MAGIC_LINK_RESPONSE_DELAY: Duration = Duration::from_millis(500);
+const MAGIC_LINK_WORK_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn accept_magic_link_request(
+    delivery: impl Future<Output = Result<(), CoreError>> + Send + 'static,
+) {
+    let deadline = Instant::now() + MAGIC_LINK_RESPONSE_DELAY;
+    let origin = request_origin::current().unwrap_or_default();
+    tokio::spawn(request_origin::scope(origin, async move {
+        match timeout(MAGIC_LINK_WORK_TIMEOUT, delivery).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!(%error, "Failed to process an email sign-in request"),
+            Err(_) => warn!("Processing an email sign-in request timed out"),
+        }
+    }));
+
+    // Account lookup, token work and SMTP delivery never decide when the
+    // accepted request returns. Ineligible addresses get no email.
+    sleep_until(deadline).await;
+}
 
 impl TridentService for ApplicationService {
     async fn continue_login(
@@ -164,7 +191,17 @@ impl TridentService for ApplicationService {
     }
 
     async fn generate_magic_link(&self, input: MagicLinkInput) -> Result<(), CoreError> {
-        self.trident_service.generate_magic_link(input).await
+        if input.provider_link.is_some() {
+            return self.trident_service.generate_magic_link(input).await;
+        }
+        let Some(prepared) = self.trident_service.prepare_magic_link(&input).await? else {
+            return Ok(());
+        };
+
+        let trident = self.trident_service.clone();
+        accept_magic_link_request(async move { trident.deliver_magic_link(input, prepared).await })
+            .await;
+        Ok(())
     }
 
     async fn verify_magic_link(
@@ -197,5 +234,32 @@ impl TridentService for ApplicationService {
 
     async fn verify_reset_token(&self, input: VerifyResetTokenInput) -> Result<(), CoreError> {
         self.trident_service.verify_reset_token(input).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn email_link_acknowledgement_waits_for_its_deadline_and_delivery_can_continue() {
+        let started = Instant::now();
+        accept_magic_link_request(async { Ok(()) }).await;
+        assert!(started.elapsed() >= MAGIC_LINK_RESPONSE_DELAY);
+
+        let (release, wait) = oneshot::channel();
+        let (finished, completion) = oneshot::channel();
+        accept_magic_link_request(async move {
+            wait.await.expect("the caller is still waiting");
+            finished.send(()).expect("delivery completion is observed");
+            Ok(())
+        })
+        .await;
+
+        release.send(()).expect("delivery survives the response");
+        completion
+            .await
+            .expect("delivery finishes after the response");
     }
 }

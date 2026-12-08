@@ -18,6 +18,7 @@ use ferriskey_domain::elevation::entities::ElevationId;
 use ferriskey_domain::elevation::ports::ElevationRepository;
 use ferriskey_domain::elevation::{self, Claim};
 use ferriskey_domain::generate_uuid_v7;
+use ferriskey_domain::realm::RealmSetting;
 use futures::future::try_join_all;
 use hmac::{Hmac, KeyInit, Mac};
 use rand::RngExt;
@@ -99,6 +100,12 @@ use crate::{
 };
 
 type HmacSha1 = Hmac<Sha1>;
+
+pub(crate) struct PreparedMagicLink {
+    scope: RealmScope,
+    settings: RealmSetting,
+    normalized_email: String,
+}
 
 /// How long a candidate TOTP secret handed out by `setup_otp` stays claimable by
 /// `verify_otp`. Short enough that an abandoned enrolment is not left standing as a
@@ -593,6 +600,422 @@ where
     pub fn with_email_domains(mut self, domains: EmailDomainPolicy) -> Self {
         self.email_domains = domains;
         self
+    }
+
+    /// Validates request and realm policy without looking up the recipient.
+    pub(crate) async fn prepare_magic_link(
+        &self,
+        input: &MagicLinkInput,
+    ) -> Result<Option<PreparedMagicLink>, CoreError> {
+        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
+        let realm = scope.realm();
+
+        let settings = self
+            .realm_repository
+            .get_realm_settings(realm.id)
+            .await
+            .map_err(|_| CoreError::InternalServerError)?
+            .ok_or(CoreError::MagicLinkNotEnabled)?;
+
+        if !settings.magic_link_enabled {
+            return Err(CoreError::MagicLinkNotEnabled);
+        }
+
+        if settings.passwordless_enabled {
+            let code = input
+                .session_code
+                .as_deref()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .ok_or(CoreError::InvalidSession)?;
+            let session = self
+                .auth_session_repository
+                .get_by_session_code(code)
+                .await?
+                .in_realm(&scope)?
+                .into_inner();
+            if session.expires_at <= Utc::now() || session.authenticated {
+                return Err(CoreError::InvalidSession);
+            }
+        }
+        let normalized_email =
+            crate::domain::authentication::services::normalize_login_email(&input.email);
+        // Refused by domain alone, before any lookup or reservation, so the
+        // answer is the same whether or not the address has an account.
+        if let Some(domain) = self.email_domains.refused_domain(&normalized_email) {
+            let _ = self
+                .security_event_repository
+                .store_event(
+                    SecurityEvent::without_actor(
+                        realm.id,
+                        SecurityEventType::EmailNotSent,
+                        EventStatus::Failure,
+                    )
+                    .with_details(serde_json::json!({
+                        "reason": "disposable_email_domain",
+                        "domain": domain,
+                        "email_type": "magic_link",
+                    })),
+                )
+                .await
+                .inspect_err(|e| warn!("Failed to record a refused email domain: {e}"));
+            return Err(CoreError::DisposableEmailDomain);
+        }
+        // Reserve for both known and unknown recipients before issuing any proof,
+        // so throttling cannot disclose account existence.
+        if let Err(limit) = self
+            .email_limits
+            .reserve(realm.id.into(), &normalized_email)
+        {
+            let _ = self.security_event_repository.store_event(
+                SecurityEvent::without_actor(realm.id, SecurityEventType::EmailNotSent, EventStatus::Failure)
+                    .with_details(serde_json::json!({"reason": "email_rate_limited", "dimension": limit.dimension, "recipient_hash": recipient_hash_hex(&normalized_email), "email_type": "magic_link"}))
+            ).await.inspect_err(|e| warn!("Failed to record email limit event: {e}"));
+            return Ok(None);
+        }
+        Ok(Some(PreparedMagicLink {
+            scope,
+            settings,
+            normalized_email,
+        }))
+    }
+
+    pub(crate) async fn deliver_magic_link(
+        &self,
+        input: MagicLinkInput,
+        prepared: PreparedMagicLink,
+    ) -> Result<(), CoreError> {
+        let PreparedMagicLink {
+            scope,
+            settings,
+            normalized_email,
+        } = prepared;
+        let realm = scope.realm();
+        let registration = input
+            .provider_link
+            .as_ref()
+            .filter(|intent| intent.registration_username.is_some());
+        let user = if registration.is_some() {
+            // A new provider registration has no account to look up or reserve.
+            // Redemption creates it atomically, and refuses if an account appeared
+            // meanwhile. Restarting then asks for explicit existing-account linking.
+            None
+        } else {
+            match self
+                .user_repository
+                .get_by_email(&normalized_email, realm.id)
+                .await
+            {
+                Ok(Some(user)) => Some(user),
+                Ok(None)
+                    if input.provider_link.is_none()
+                        && settings.passwordless_enabled
+                        && settings.user_registration_enabled =>
+                {
+                    // A null user and no provider intent records email registration.
+                    // Only redemption may create the account, after proof of control.
+                    None
+                }
+                Ok(None) => return Ok(()),
+                Err(e) => {
+                    error!("Failed to look up user during magic link generation: {}", e);
+                    return Ok(());
+                }
+            }
+        };
+        if user
+            .as_ref()
+            .is_some_and(|user| !user.enabled || user.is_locked(Utc::now()))
+        {
+            return Ok(());
+        }
+        // A passkey-only account gets no link: the email says a sign-in was
+        // attempted and refused. The HTTP answer is the same as for any
+        // address, and the work matches a link's (cleanup, token hash, one
+        // email) so its timing does not single the account out either.
+        if input.provider_link.is_none()
+            && let Some(user) = &user
+        {
+            let passkey_only = match self
+                .admission
+                .account_passkey_rule(realm.id, user.id, None)
+                .await
+            {
+                Ok(rule) => rule == PasskeyRule::Required,
+                Err(e) => {
+                    error!(error = ?e, "Failed to read the account's passkey rule; sending nothing");
+                    return Ok(());
+                }
+            };
+            if passkey_only {
+                self.magic_link_repository
+                    .cleanup_expired(realm.id.into())
+                    .await?;
+                let _ = self
+                    .hasher_repository
+                    .hash_magic_token(&generate_random_token())
+                    .await
+                    .map_err(|_| CoreError::InternalServerError)?;
+                let to = user
+                    .email
+                    .clone()
+                    .unwrap_or_else(|| normalized_email.clone());
+                let body = passkey_refusal_body(
+                    Utc::now(),
+                    input.client_address.as_deref(),
+                    input.user_agent.as_deref(),
+                );
+                let status = match self.smtp_config_repository.get_by_realm_id(realm.id).await {
+                    Ok(Some(smtp_config)) => match self
+                        .email_port
+                        .send_email(&smtp_config, &to, PASSKEY_REFUSAL_SUBJECT, &body, None)
+                        .await
+                    {
+                        Ok(()) => (SecurityEventType::EmailSent, EventStatus::Success),
+                        Err(e) => {
+                            error!(error = ?e, "Failed to send a passkey-only refusal email");
+                            (SecurityEventType::EmailNotSent, EventStatus::Failure)
+                        }
+                    },
+                    _ => (SecurityEventType::EmailNotSent, EventStatus::Failure),
+                };
+                let _ = self
+                    .security_event_repository
+                    .store_event(
+                        SecurityEvent::new(realm.id, status.0, status.1, user.id).with_details(
+                            serde_json::json!({
+                                "email_type": "passkey_required_refusal",
+                                "user_id": user.id.to_string(),
+                            }),
+                        ),
+                    )
+                    .await
+                    .inspect_err(|e| warn!("Failed to record passkey refusal email event: {e}"));
+                return Ok(());
+            }
+        }
+        let user_id = user.as_ref().map(|user| user.id);
+        let delivery_email = user
+            .as_ref()
+            .and_then(|user| user.email.clone())
+            .unwrap_or_else(|| normalized_email.clone());
+        if let Some(intent) = &input.provider_link {
+            let code = input
+                .session_code
+                .as_deref()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .ok_or(CoreError::InvalidSession)?;
+            let session = self
+                .auth_session_repository
+                .get_by_session_code(code)
+                .await?
+                .in_realm(&scope)?
+                .into_inner();
+            if session.expires_at <= Utc::now()
+                || session.authenticated
+                || session.code.is_some()
+                || session.user_id.is_some()
+                || intent.email != delivery_email
+                || (registration.is_none() && user_id != Some(intent.user_id))
+                || registration.is_some_and(|intent| {
+                    intent.user_id.is_nil()
+                        || intent
+                            .registration_username
+                            .as_ref()
+                            .is_none_or(|name| name.trim().is_empty())
+                })
+            {
+                return Err(CoreError::InvalidSession);
+            }
+        }
+        let email_event = |kind, status| match user_id {
+            Some(user_id) => SecurityEvent::new(realm.id, kind, status, user_id),
+            None => SecurityEvent::without_actor(realm.id, kind, status),
+        };
+        self.magic_link_repository
+            .cleanup_expired(realm.id.into())
+            .await?;
+        let magic_token_id = generate_uuid_v7();
+        let magic_token = generate_random_token();
+        let magic_token_hash = self
+            .hasher_repository
+            .hash_magic_token(&magic_token)
+            .await
+            .map_err(|_| CoreError::InternalServerError)?;
+        let ttl_minutes = settings.magic_link_ttl;
+        let expires_at = Utc::now() + Duration::minutes(ttl_minutes as i64);
+        let auth_session_code = input
+            .session_code
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+
+        // Recorded before the link exists: a failed write could otherwise leave
+        // an earlier `true` in place, and the link would open a persistent
+        // session the user just declined. A vanished auth session holds no
+        // stale choice, and the link cannot complete it anyway.
+        if let Some(session_code) = auth_session_code {
+            match self
+                .auth_session_repository
+                .set_remember_me(session_code, input.remember_me)
+                .await
+            {
+                Ok(()) | Err(AuthenticationError::NotFound) => {}
+                Err(e) => {
+                    error!(error = ?e, "Failed to record the remember-me choice for a magic link");
+                    return Err(CoreError::InternalServerError);
+                }
+            }
+        }
+
+        self.magic_link_repository
+            .create_magic_link(
+                user_id,
+                realm.id.into(),
+                magic_token_id,
+                &magic_token_hash,
+                expires_at,
+                auth_session_code,
+                delivery_email.clone(),
+                input.provider_link.clone(),
+            )
+            .await?;
+
+        let template_id = realm
+            .settings
+            .as_ref()
+            .and_then(|s| s.magic_link_template_id);
+
+        match (
+            template_id,
+            self.smtp_config_repository.get_by_realm_id(realm.id).await,
+        ) {
+            (Some(tid), Ok(Some(smtp_config))) => {
+                let magic_link_url = format!(
+                    "{}/realms/{}/authentication/magic-link?token_id={}&magic_token={}",
+                    input.base_url, realm.name, magic_token_id, magic_token
+                );
+                let body = format!(
+                    "Click the link below to sign in or create your account:\n{magic_link_url}\n\nThis link expires in {ttl_minutes} minutes.\n\nIf you did not request this, please ignore this email.",
+                );
+
+                let body = if let Some(intent) = &input.provider_link {
+                    format!(
+                        "Confirm your email to connect {} to your account:\n{magic_link_url}\n\nThis will allow that provider identity to sign in to your account. This link expires in {ttl_minutes} minutes. If you did not request this connection, do not open the link.",
+                        intent.provider_name
+                    )
+                } else {
+                    body
+                };
+                // Run the same template rendering and delivery for existing and
+                // prospective accounts. Do not personalize pre-authentication mail
+                // with stored profile data or reveal whether an account exists.
+                let rendered = if input.provider_link.is_none() {
+                    self.render_email_template(
+                        &scope,
+                        tid,
+                        None,
+                        input.user_agent.as_deref(),
+                        &[
+                            ("user.email", delivery_email.as_str()),
+                            ("magic_link", magic_link_url.as_str()),
+                            ("expiration", &format!("{ttl_minutes} minutes")),
+                        ],
+                        "Your magic link",
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                };
+                let (subject, html_body) = rendered
+                    .map(|(subject, html)| (subject, Some(html)))
+                    .unwrap_or_else(|| {
+                        (
+                            if input.provider_link.is_some() {
+                                "Confirm connecting your sign-in provider".to_string()
+                            } else {
+                                "Your magic link".to_string()
+                            },
+                            None,
+                        )
+                    });
+
+                match self
+                    .email_port
+                    .send_email(&smtp_config, &delivery_email, &subject, &body, html_body)
+                    .await
+                {
+                    Ok(()) => {
+                        let _ = self
+                            .security_event_repository
+                            .store_event(
+                                email_event(SecurityEventType::EmailSent, EventStatus::Success)
+                                    .with_details(serde_json::json!({
+                                        "template_id": tid.to_string(),
+                                        "email_type": "magic_link",
+                                        "user_id": user_id.map(|id| id.to_string()),
+                                    })),
+                            )
+                            .await
+                            .inspect_err(|e| warn!("Failed to log email sent event: {}", e));
+                    }
+                    Err(e) => {
+                        warn!("Failed to send magic link email: {}", e);
+                        let _ = self
+                            .security_event_repository
+                            .store_event(
+                                email_event(SecurityEventType::EmailNotSent, EventStatus::Failure)
+                                    .with_details(serde_json::json!({
+                                        "reason": format!("Failed to send magic link email: {}", e),
+                                        "email_type": "magic_link",
+                                        "error_code": "SMTP_SEND_FAILED",
+                                        "template_id": tid.to_string(),
+                                        "user_id": user_id.map(|id| id.to_string()),
+                                    })),
+                            )
+                            .await
+                            .inspect_err(|e| warn!("Failed to log email not sent event: {}", e));
+                    }
+                }
+            }
+            (None, _) => {
+                warn!(
+                    "No magic link email template configured for realm {}",
+                    realm.name
+                );
+                let _ = self
+                    .security_event_repository
+                    .store_event(
+                        email_event(SecurityEventType::EmailNotSent, EventStatus::Failure)
+                        .with_details(serde_json::json!({
+                            "reason": format!("No magic_link email template configured for realm {}", realm.name),
+                            "email_type": "magic_link",
+                            "error_code": "TEMPLATE_NOT_CONFIGURED",
+                            "user_id": user_id.map(|id| id.to_string()),
+                        })),
+                    )
+                    .await
+                    .inspect_err(|e| warn!("Failed to log email not sent event: {}", e));
+            }
+            (_, _) => {
+                warn!("SMTP not configured for realm, logging magic link instead");
+
+                let _ = self
+                    .security_event_repository
+                    .store_event(
+                        email_event(SecurityEventType::EmailNotSent, EventStatus::Failure)
+                            .with_details(serde_json::json!({
+                                "reason": format!("SMTP not configured for realm {}", realm.name),
+                                "email_type": "magic_link",
+                                "error_code": "SMTP_NOT_CONFIGURED",
+                                "user_id": user_id.map(|id| id.to_string()),
+                            })),
+                    )
+                    .await
+                    .inspect_err(|e| warn!("Failed to log email not sent event: {}", e));
+            }
+        }
+
+        Ok(())
     }
 
     /// Records a refused passkey or email-link sign-in in the audit log.
@@ -2711,397 +3134,10 @@ where
     }
 
     async fn generate_magic_link(&self, input: MagicLinkInput) -> Result<(), CoreError> {
-        let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
-        let realm = scope.realm();
-
-        let settings = self
-            .realm_repository
-            .get_realm_settings(realm.id)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?
-            .ok_or(CoreError::MagicLinkNotEnabled)?;
-
-        if !settings.magic_link_enabled {
-            return Err(CoreError::MagicLinkNotEnabled);
-        }
-
-        if settings.passwordless_enabled {
-            let code = input
-                .session_code
-                .as_deref()
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .ok_or(CoreError::InvalidSession)?;
-            let session = self
-                .auth_session_repository
-                .get_by_session_code(code)
-                .await?
-                .in_realm(&scope)?
-                .into_inner();
-            if session.expires_at <= Utc::now() || session.authenticated {
-                return Err(CoreError::InvalidSession);
-            }
-        }
-        let normalized_email =
-            crate::domain::authentication::services::normalize_login_email(&input.email);
-        // Refused by domain alone, before any lookup or reservation, so the
-        // answer is the same whether or not the address has an account.
-        if let Some(domain) = self.email_domains.refused_domain(&normalized_email) {
-            let _ = self
-                .security_event_repository
-                .store_event(
-                    SecurityEvent::without_actor(
-                        realm.id,
-                        SecurityEventType::EmailNotSent,
-                        EventStatus::Failure,
-                    )
-                    .with_details(serde_json::json!({
-                        "reason": "disposable_email_domain",
-                        "domain": domain,
-                        "email_type": "magic_link",
-                    })),
-                )
-                .await
-                .inspect_err(|e| warn!("Failed to record a refused email domain: {e}"));
-            return Err(CoreError::DisposableEmailDomain);
-        }
-        // Reserve for both known and unknown recipients before issuing any proof,
-        // so throttling cannot disclose account existence.
-        if let Err(limit) = self
-            .email_limits
-            .reserve(realm.id.into(), &normalized_email)
-        {
-            let _ = self.security_event_repository.store_event(
-                SecurityEvent::without_actor(realm.id, SecurityEventType::EmailNotSent, EventStatus::Failure)
-                    .with_details(serde_json::json!({"reason": "email_rate_limited", "dimension": limit.dimension, "recipient_hash": recipient_hash_hex(&normalized_email), "email_type": "magic_link"}))
-            ).await.inspect_err(|e| warn!("Failed to record email limit event: {e}"));
+        let Some(prepared) = self.prepare_magic_link(&input).await? else {
             return Ok(());
-        }
-        let registration = input
-            .provider_link
-            .as_ref()
-            .filter(|intent| intent.registration_username.is_some());
-        let user = if registration.is_some() {
-            // A new provider registration has no account to look up or reserve.
-            // Redemption creates it atomically, and refuses if an account appeared
-            // meanwhile. Restarting then asks for explicit existing-account linking.
-            None
-        } else {
-            match self
-                .user_repository
-                .get_by_email(&normalized_email, realm.id)
-                .await
-            {
-                Ok(Some(user)) => Some(user),
-                Ok(None)
-                    if input.provider_link.is_none()
-                        && settings.passwordless_enabled
-                        && settings.user_registration_enabled =>
-                {
-                    // A null user and no provider intent records email registration.
-                    // Only redemption may create the account, after proof of control.
-                    None
-                }
-                Ok(None) => return Ok(()),
-                Err(e) => {
-                    error!("Failed to look up user during magic link generation: {}", e);
-                    return Ok(());
-                }
-            }
         };
-        if user
-            .as_ref()
-            .is_some_and(|user| !user.enabled || user.is_locked(Utc::now()))
-        {
-            return Ok(());
-        }
-        // A passkey-only account gets no link: the email says a sign-in was
-        // attempted and refused. The HTTP answer is the same as for any
-        // address, and the work matches a link's (cleanup, token hash, one
-        // email) so its timing does not single the account out either.
-        if input.provider_link.is_none()
-            && let Some(user) = &user
-        {
-            let passkey_only = match self
-                .admission
-                .account_passkey_rule(realm.id, user.id, None)
-                .await
-            {
-                Ok(rule) => rule == PasskeyRule::Required,
-                Err(e) => {
-                    error!(error = ?e, "Failed to read the account's passkey rule; sending nothing");
-                    return Ok(());
-                }
-            };
-            if passkey_only {
-                self.magic_link_repository
-                    .cleanup_expired(realm.id.into())
-                    .await?;
-                let _ = self
-                    .hasher_repository
-                    .hash_magic_token(&generate_random_token())
-                    .await
-                    .map_err(|_| CoreError::InternalServerError)?;
-                let to = user
-                    .email
-                    .clone()
-                    .unwrap_or_else(|| normalized_email.clone());
-                let body = passkey_refusal_body(
-                    Utc::now(),
-                    input.client_address.as_deref(),
-                    input.user_agent.as_deref(),
-                );
-                let status = match self.smtp_config_repository.get_by_realm_id(realm.id).await {
-                    Ok(Some(smtp_config)) => match self
-                        .email_port
-                        .send_email(&smtp_config, &to, PASSKEY_REFUSAL_SUBJECT, &body, None)
-                        .await
-                    {
-                        Ok(()) => (SecurityEventType::EmailSent, EventStatus::Success),
-                        Err(e) => {
-                            error!(error = ?e, "Failed to send a passkey-only refusal email");
-                            (SecurityEventType::EmailNotSent, EventStatus::Failure)
-                        }
-                    },
-                    _ => (SecurityEventType::EmailNotSent, EventStatus::Failure),
-                };
-                let _ = self
-                    .security_event_repository
-                    .store_event(
-                        SecurityEvent::new(realm.id, status.0, status.1, user.id).with_details(
-                            serde_json::json!({
-                                "email_type": "passkey_required_refusal",
-                                "user_id": user.id.to_string(),
-                            }),
-                        ),
-                    )
-                    .await
-                    .inspect_err(|e| warn!("Failed to record passkey refusal email event: {e}"));
-                return Ok(());
-            }
-        }
-        let user_id = user.as_ref().map(|user| user.id);
-        let delivery_email = user
-            .as_ref()
-            .and_then(|user| user.email.clone())
-            .unwrap_or_else(|| normalized_email.clone());
-        if let Some(intent) = &input.provider_link {
-            let code = input
-                .session_code
-                .as_deref()
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .ok_or(CoreError::InvalidSession)?;
-            let session = self
-                .auth_session_repository
-                .get_by_session_code(code)
-                .await?
-                .in_realm(&scope)?
-                .into_inner();
-            if session.expires_at <= Utc::now()
-                || session.authenticated
-                || session.code.is_some()
-                || session.user_id.is_some()
-                || intent.email != delivery_email
-                || (registration.is_none() && user_id != Some(intent.user_id))
-                || registration.is_some_and(|intent| {
-                    intent.user_id.is_nil()
-                        || intent
-                            .registration_username
-                            .as_ref()
-                            .is_none_or(|name| name.trim().is_empty())
-                })
-            {
-                return Err(CoreError::InvalidSession);
-            }
-        }
-        let email_event = |kind, status| match user_id {
-            Some(user_id) => SecurityEvent::new(realm.id, kind, status, user_id),
-            None => SecurityEvent::without_actor(realm.id, kind, status),
-        };
-        self.magic_link_repository
-            .cleanup_expired(realm.id.into())
-            .await?;
-        let magic_token_id = generate_uuid_v7();
-        let magic_token = generate_random_token();
-        let magic_token_hash = self
-            .hasher_repository
-            .hash_magic_token(&magic_token)
-            .await
-            .map_err(|_| CoreError::InternalServerError)?;
-        let ttl_minutes = settings.magic_link_ttl;
-        let expires_at = Utc::now() + Duration::minutes(ttl_minutes as i64);
-        let auth_session_code = input
-            .session_code
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok());
-
-        // Recorded before the link exists: a failed write could otherwise leave
-        // an earlier `true` in place, and the link would open a persistent
-        // session the user just declined. A vanished auth session holds no
-        // stale choice, and the link cannot complete it anyway.
-        if let Some(session_code) = auth_session_code {
-            match self
-                .auth_session_repository
-                .set_remember_me(session_code, input.remember_me)
-                .await
-            {
-                Ok(()) | Err(AuthenticationError::NotFound) => {}
-                Err(e) => {
-                    error!(error = ?e, "Failed to record the remember-me choice for a magic link");
-                    return Err(CoreError::InternalServerError);
-                }
-            }
-        }
-
-        self.magic_link_repository
-            .create_magic_link(
-                user_id,
-                realm.id.into(),
-                magic_token_id,
-                &magic_token_hash,
-                expires_at,
-                auth_session_code,
-                delivery_email.clone(),
-                input.provider_link.clone(),
-            )
-            .await?;
-
-        let template_id = realm
-            .settings
-            .as_ref()
-            .and_then(|s| s.magic_link_template_id);
-
-        match (
-            template_id,
-            self.smtp_config_repository.get_by_realm_id(realm.id).await,
-        ) {
-            (Some(tid), Ok(Some(smtp_config))) => {
-                let magic_link_url = format!(
-                    "{}/realms/{}/authentication/magic-link?token_id={}&magic_token={}",
-                    input.base_url, realm.name, magic_token_id, magic_token
-                );
-                let body = format!(
-                    "Click the link below to sign in or create your account:\n{magic_link_url}\n\nThis link expires in {ttl_minutes} minutes.\n\nIf you did not request this, please ignore this email.",
-                );
-
-                let body = if let Some(intent) = &input.provider_link {
-                    format!(
-                        "Confirm your email to connect {} to your account:\n{magic_link_url}\n\nThis will allow that provider identity to sign in to your account. This link expires in {ttl_minutes} minutes. If you did not request this connection, do not open the link.",
-                        intent.provider_name
-                    )
-                } else {
-                    body
-                };
-                // Run the same template rendering and delivery for existing and
-                // prospective accounts. Do not personalize pre-authentication mail
-                // with stored profile data or reveal whether an account exists.
-                let rendered = if input.provider_link.is_none() {
-                    self.render_email_template(
-                        &scope,
-                        tid,
-                        None,
-                        input.user_agent.as_deref(),
-                        &[
-                            ("user.email", delivery_email.as_str()),
-                            ("magic_link", magic_link_url.as_str()),
-                            ("expiration", &format!("{ttl_minutes} minutes")),
-                        ],
-                        "Your magic link",
-                    )
-                    .await
-                    .ok()
-                } else {
-                    None
-                };
-                let (subject, html_body) = rendered
-                    .map(|(subject, html)| (subject, Some(html)))
-                    .unwrap_or_else(|| {
-                        (
-                            if input.provider_link.is_some() {
-                                "Confirm connecting your sign-in provider".to_string()
-                            } else {
-                                "Your magic link".to_string()
-                            },
-                            None,
-                        )
-                    });
-
-                match self
-                    .email_port
-                    .send_email(&smtp_config, &delivery_email, &subject, &body, html_body)
-                    .await
-                {
-                    Ok(()) => {
-                        let _ = self
-                            .security_event_repository
-                            .store_event(
-                                email_event(SecurityEventType::EmailSent, EventStatus::Success)
-                                    .with_details(serde_json::json!({
-                                        "template_id": tid.to_string(),
-                                        "email_type": "magic_link",
-                                        "user_id": user_id.map(|id| id.to_string()),
-                                    })),
-                            )
-                            .await
-                            .inspect_err(|e| warn!("Failed to log email sent event: {}", e));
-                    }
-                    Err(e) => {
-                        warn!("Failed to send magic link email: {}", e);
-                        let _ = self
-                            .security_event_repository
-                            .store_event(
-                                email_event(SecurityEventType::EmailNotSent, EventStatus::Failure)
-                                    .with_details(serde_json::json!({
-                                        "reason": format!("Failed to send magic link email: {}", e),
-                                        "email_type": "magic_link",
-                                        "error_code": "SMTP_SEND_FAILED",
-                                        "template_id": tid.to_string(),
-                                        "user_id": user_id.map(|id| id.to_string()),
-                                    })),
-                            )
-                            .await
-                            .inspect_err(|e| warn!("Failed to log email not sent event: {}", e));
-                    }
-                }
-            }
-            (None, _) => {
-                warn!(
-                    "No magic link email template configured for realm {}",
-                    realm.name
-                );
-                let _ = self
-                    .security_event_repository
-                    .store_event(
-                        email_event(SecurityEventType::EmailNotSent, EventStatus::Failure)
-                        .with_details(serde_json::json!({
-                            "reason": format!("No magic_link email template configured for realm {}", realm.name),
-                            "email_type": "magic_link",
-                            "error_code": "TEMPLATE_NOT_CONFIGURED",
-                            "user_id": user_id.map(|id| id.to_string()),
-                        })),
-                    )
-                    .await
-                    .inspect_err(|e| warn!("Failed to log email not sent event: {}", e));
-            }
-            (_, _) => {
-                warn!("SMTP not configured for realm, logging magic link instead");
-
-                let _ = self
-                    .security_event_repository
-                    .store_event(
-                        email_event(SecurityEventType::EmailNotSent, EventStatus::Failure)
-                            .with_details(serde_json::json!({
-                                "reason": format!("SMTP not configured for realm {}", realm.name),
-                                "email_type": "magic_link",
-                                "error_code": "SMTP_NOT_CONFIGURED",
-                                "user_id": user_id.map(|id| id.to_string()),
-                            })),
-                    )
-                    .await
-                    .inspect_err(|e| warn!("Failed to log email not sent event: {}", e));
-            }
-        }
-
-        Ok(())
+        self.deliver_magic_link(input, prepared).await
     }
 
     async fn verify_magic_link(

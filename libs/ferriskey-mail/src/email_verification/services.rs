@@ -15,6 +15,7 @@ use crate::email_template::entities::{
 use crate::email_template::ports::{EmailTemplateRepository, TemplateRenderer};
 use ferriskey_domain::common::app_errors::CoreError;
 use ferriskey_domain::common::email::EmailPort;
+use ferriskey_domain::common::generate_random_token;
 use ferriskey_domain::realm::ports::{RealmRepository, SmtpConfigRepository};
 use ferriskey_domain::realm::scope::{RealmScope, UnscopedOption};
 use ferriskey_domain::user::entities::{RequiredAction, RequiredActionError};
@@ -248,8 +249,8 @@ where
             });
         }
 
-        // Generate token (UUID v4 as raw token, SHA-256 hash for storage)
-        let raw_token = Uuid::new_v4().to_string();
+        // Store only the SHA-256 hash of the opaque verification secret.
+        let raw_token = generate_random_token();
         let token_hash = generate_token_hash(&raw_token);
         let ttl_hours = realm
             .settings
@@ -989,8 +990,11 @@ mod tests {
             Box::pin(async move { Ok(Unscoped::new(u)) })
         });
 
+        let stored_hash = Arc::new(std::sync::Mutex::new(None));
+        let hash_for_create = Arc::clone(&stored_hash);
         let mut evrt = MockEmailVerificationTokenRepository::new();
-        evrt.expect_create().returning(|_| {
+        evrt.expect_create().once().returning(move |input| {
+            *hash_for_create.lock().unwrap() = Some(input.token_hash.clone());
             let token = EmailVerificationToken {
                 id: Uuid::new_v4(),
                 user_id: Uuid::new_v4(),
@@ -1019,7 +1023,20 @@ mod tests {
         let mut email_port = MockEmailPort::new();
         email_port
             .expect_send_email()
-            .returning(|_, _, _, _, _| Box::pin(async move { Ok(()) }));
+            .once()
+            .returning(move |_, _, _, body, _| {
+                let raw_token = body
+                    .lines()
+                    .find_map(|line| line.split_once("?token=").map(|(_, token)| token))
+                    .expect("the email contains a verification token");
+                assert_eq!(raw_token.len(), 43);
+                assert!(raw_token.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+                assert_eq!(
+                    *stored_hash.lock().unwrap(),
+                    Some(generate_token_hash(raw_token))
+                );
+                Box::pin(async { Ok(()) })
+            });
 
         let service = build_service(
             evrt,

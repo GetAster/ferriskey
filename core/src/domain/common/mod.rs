@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use rand::{RngExt, distr::Alphanumeric};
 use uuid::{NoContext, Timestamp, Uuid};
 
-pub use ferriskey_domain::common::{email_domains, request_origin};
+pub use ferriskey_domain::common::{email_domains, generate_random_token, request_origin};
 pub use ferriskey_domain::crypto::PasswordHashingCost;
 
 pub mod email;
@@ -104,14 +104,6 @@ pub fn generate_random_string() -> String {
     rand::rng()
         .sample_iter(&Alphanumeric)
         .take(16)
-        .map(char::from)
-        .collect()
-}
-
-pub fn generate_random_token() -> String {
-    rand::rng()
-        .sample_iter(&Alphanumeric)
-        .take(43)
         .map(char::from)
         .collect()
 }
