@@ -34,12 +34,16 @@ variables:
 steps:
   - name: Check out the branch tip
     image: *image
+    environment:
+      ASTER_READ_TOKEN:
+        from_secret: aster_read_token
     commands:
       - |
         set -eu
         git init -q .
         git remote add origin "$$CI_REPO_CLONE_URL"
-        git fetch -q --no-tags --depth 1 origin "refs/heads/${REF}"
+        auth="Authorization: Basic $$(printf 'agents:%s' "$$ASTER_READ_TOKEN" | base64 | tr -d '\n')"
+        git -c http.extraHeader="$$auth" fetch -q --no-tags --depth 1 origin "refs/heads/${REF}"
         git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
         echo "${REF} at $$(git rev-parse HEAD)"
   - name: Check advisories and dependency policy
