@@ -21,6 +21,8 @@ Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c
 
 Deployed: `aster-ferriskey-v0.11.0-3` at `e7e47bbf67d061857f4ceb548b612be3d15d4f0c` on `upgrade/ferriskey-v0.11.0`, the two audit gaps on top of release 21, live since 2026-12-04 01:24 UTC. See "Release 22 live".
 
+Published, awaiting deployment: `aster-ferriskey-v0.11.0-4` at `e0e0a74b2b7b26cd6b17d3f6ec4a1773c7222f3a` on `upgrade/ferriskey-v0.11.0`, the `serde_json` advisory bump. aster-idp deploys it with its Aster pin move after its owner approves. See "Release 23 published".
+
 Previous: `aster-ferriskey-v0.11.0-2` at `463eb475807894d3c78d69deb97d93bd7b908e70` on `upgrade/ferriskey-v0.11.0`, review fixes on upstream `v0.11.0`, live from 2026-12-03 until 2026-12-04 01:24 UTC. See "Release 21 live".
 
 Previous: `aster-ferriskey-v0.11.0-1` at `1c76e466c56e6bb9e827733904e11c596cc4e203` on `upgrade/ferriskey-v0.11.0`, rows 1–34 on upstream `v0.11.0`, live from 2026-12-03 about 14:05 UTC. See "Release 20 live".
@@ -765,3 +767,14 @@ No other package moved. `cargo deny --locked check` passes (advisories, bans, li
 **Validation:** `sh/rust-tests.sh` with `--include-ignored`, 6 jobs: 171 of 172 binaries passed outright. In the core library binary, 1,546 passed and `auth_session_repository::tests::completing_with_evidence_writes_it_only_on_an_open_unissued_request_of_that_user` failed once with `authenticated_at` one second apart (the test compares against a clock read that crossed a second boundary). It passed alone. It is a timing flake in the test, not related to this change.
 
 aster-idp builds from its own `Cargo.lock`, so it must also move `serde_json` to 1.0.157 when it pins this revision.
+
+### Release 23 published
+
+`aster-ferriskey-v0.11.0-4` (tag object `c0f9e062`) at `e0e0a74b2b7b26cd6b17d3f6ec4a1773c7222f3a`, tagged after aster-idp's gate passed (2026-12-08):
+
+- **Exact-pin gate.** `ferriskey-api` and `ferriskey-core` pinned to the revision with a targeted `cargo update` of the fork crates. Clippy with `-D warnings` is clean; 170 tests passed against PostgreSQL 16, none failed.
+- **serde_json.** aster-idp's own lock already carried 1.0.157 (its `main` `720a53c`, moved that morning with its Aster pin), so `cargo update -p serde_json` changed nothing there. `cargo audit` lists only `rsa` RUSTSEC-2023-0071 and `libsqlite3-sys` RUSTSEC-2026-0459, none of the three fixed here.
+- Cargo re-resolved two build-time proc-macro dependencies in aster-idp (`data-encoding-macro-internal` to `syn` 1.0.109, `num_enum_derive` to `proc-macro-crate` 1.3.1), both versions already in its lock, with no runtime effect.
+- No migration and no API change.
+
+Deployment waits for aster-idp's owner and ships together with aster-idp's Aster pin move.
