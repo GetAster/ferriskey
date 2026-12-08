@@ -17,6 +17,8 @@ Aster runs FerrisKey as the engine of `aster-idp`, Aster's identity provider. Th
 
 ## Current release
 
+Published, awaiting deployment: `aster-ferriskey-v0.11.0-5` at `92ca6ad17e7357e4459e999b157fe516d1be8759` on `upgrade/ferriskey-v0.11.0`. It separates email sign-in acknowledgement from delivery and strengthens email verification secrets. See "Release 24 published".
+
 Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c951` (rows 32–34). It was affected by upstream advisories GHSA-6rrv-6jqc-x2px, GHSA-8pcj-7r68-hcpr and GHSA-6764-7226-gjxj and failed `cargo deny`; release 19 replaced it.
 
 Deployed: `aster-ferriskey-v0.11.0-3` at `e7e47bbf67d061857f4ceb548b612be3d15d4f0c` on `upgrade/ferriskey-v0.11.0`, the two audit gaps on top of release 21, live since 2026-12-04 01:24 UTC. See "Release 22 live".
@@ -778,3 +780,15 @@ aster-idp builds from its own `Cargo.lock`, so it must also move `serde_json` to
 - No migration and no API change.
 
 Deployment waits for aster-idp's owner and ships together with aster-idp's Aster pin move.
+
+### Release 24 published
+
+`aster-ferriskey-v0.11.0-5` (tag object `cc9a6626`) at `92ca6ad17e7357e4459e999b157fe516d1be8759`, tagged on 2026-12-08 after aster-idp's exact-pin gate. The upgrade branch fast-forwarded to the tested topic commit to preserve the pin.
+
+- Public email sign-in acknowledges accepted requests after a shared 500 ms window. Account lookup and delivery run in the background with a 10-second limit. Ineligible addresses receive no email. A restart can interrupt an in-flight delivery.
+- New email verification secrets use the same 43-character cryptographic generator as sign-in links. The stored SHA-256 hashes and redemption rules keep outstanding links valid.
+- **Fork verification.** Fifteen focused tests passed, including both PostgreSQL passwordless login tests.
+- **Exact-pin gate.** aster-idp `822ad27` updated only the fork crates. All 198 all-feature tests passed against ephemeral PostgreSQL 16 on linbox. Clippy with `-D warnings` and the Cargo Deny advisory check passed.
+- **Email-link checks.** aster-idp found no measurable response-time difference among eligible, unknown, disabled and locked accounts with registration disabled, or between eligible and unknown accounts with registration enabled. The earlier apparent 3–5 ms difference came from creating fixtures between measurements. Verification secret strength, expiry, concurrent single use and confirm-to-link checks passed.
+
+No database migration. Deployment awaits Emrul's approval.
