@@ -17,13 +17,13 @@ Aster runs FerrisKey as the engine of `aster-idp`, Aster's identity provider. Th
 
 ## Current release
 
-Published, awaiting deployment: `aster-ferriskey-v0.11.0-5` at `92ca6ad17e7357e4459e999b157fe516d1be8759` on `upgrade/ferriskey-v0.11.0`. It separates email sign-in acknowledgement from delivery and strengthens email verification secrets. See "Release 24 published".
+Deployed: `aster-ferriskey-v0.11.0-5` at `92ca6ad17e7357e4459e999b157fe516d1be8759` on `upgrade/ferriskey-v0.11.0`, live since 2026-12-09 01:15 UTC. It separates email sign-in acknowledgement from delivery and strengthens email verification secrets. See "Release 24 live".
 
 Previous: `aster-ferriskey-v0.10.2-18` at `f7043b73ffd32ec0620ed2e4f45f4ac5f0e1c951` (rows 32–34). It was affected by upstream advisories GHSA-6rrv-6jqc-x2px, GHSA-8pcj-7r68-hcpr and GHSA-6764-7226-gjxj and failed `cargo deny`; release 19 replaced it.
 
-Deployed: `aster-ferriskey-v0.11.0-3` at `e7e47bbf67d061857f4ceb548b612be3d15d4f0c` on `upgrade/ferriskey-v0.11.0`, the two audit gaps on top of release 21, live since 2026-12-04 01:24 UTC. See "Release 22 live".
+Previous: `aster-ferriskey-v0.11.0-3` at `e7e47bbf67d061857f4ceb548b612be3d15d4f0c` on `upgrade/ferriskey-v0.11.0`, the two audit gaps on top of release 21. Deployed on 2026-12-04 01:24 UTC. See "Release 22 live".
 
-Published, awaiting deployment: `aster-ferriskey-v0.11.0-4` at `e0e0a74b2b7b26cd6b17d3f6ec4a1773c7222f3a` on `upgrade/ferriskey-v0.11.0`, the `serde_json` advisory bump. aster-idp deploys it with its Aster pin move after its owner approves. See "Release 23 published".
+Previous: `aster-ferriskey-v0.11.0-4` at `e0e0a74b2b7b26cd6b17d3f6ec4a1773c7222f3a` on `upgrade/ferriskey-v0.11.0`, the `serde_json` advisory bump. See "Release 23 published".
 
 Previous: `aster-ferriskey-v0.11.0-2` at `463eb475807894d3c78d69deb97d93bd7b908e70` on `upgrade/ferriskey-v0.11.0`, review fixes on upstream `v0.11.0`, live from 2026-12-03 until 2026-12-04 01:24 UTC. See "Release 21 live".
 
@@ -791,4 +791,10 @@ Deployment waits for aster-idp's owner and ships together with aster-idp's Aster
 - **Exact-pin gate.** aster-idp `822ad27` updated only the fork crates. All 198 all-feature tests passed against ephemeral PostgreSQL 16 on linbox. Clippy with `-D warnings` and the Cargo Deny advisory check passed.
 - **Email-link checks.** aster-idp found no measurable response-time difference among eligible, unknown, disabled and locked accounts with registration disabled, or between eligible and unknown accounts with registration enabled. The earlier apparent 3–5 ms difference came from creating fixtures between measurements. Verification secret strength, expiry, concurrent single use and confirm-to-link checks passed.
 
-No database migration. Deployment awaits Emrul's approval.
+No database migration.
+
+### Release 24 live
+
+aster-idp reported `aster-ferriskey-v0.11.0-5` live on `auth.getaster.now` from 2026-12-09 01:15 UTC with aster-idp `116f5be`, Aster `0.3.2540`, and `serde` `1.0.230`. The host gate reported 198 passed and zero failed.
+
+Their live checks saw email sign-in requests take about 0.6 seconds for both a known and a new address. Requests within the per-address cooldown returned in about 0.1 seconds for both. They confirmed that `email_sent` and `email_not_sent` audit events were recorded and the console served successfully.
