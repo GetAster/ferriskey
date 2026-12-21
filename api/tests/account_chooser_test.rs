@@ -669,13 +669,23 @@ fn logging_out_removes_the_account_from_the_chooser() {
         let f = alice_then_bob(app).await;
         let bob_session = session_of_user(app, &f.bob).await;
 
+        let prompt = f
+            .server
+            .get(&app.oidc("logout"))
+            .add_header("Cookie", f.browser.cookies(None))
+            .await;
+        assert_eq!(prompt.status_code(), 200, "{}", prompt.text());
+        assert!(prompt.maybe_header("set-cookie").is_none());
+
         let logout = f
             .server
             .post(&app.oidc("logout"))
             .add_header("Cookie", f.browser.cookies(None))
-            .form(&json!({}))
+            .add_header("Origin", "http://localhost")
+            .form(&[("confirmation", "")])
             .await;
-        assert_eq!(logout.status_code(), 204, "{}", logout.text());
+        assert_eq!(logout.status_code(), 200, "{}", logout.text());
+        assert!(logout.text().contains("You’re signed out"));
 
         let response = list(&f.server, app, &app.realm, &f.client, &f.browser, None).await;
         let entries = entries(&response);
@@ -691,7 +701,7 @@ fn logging_out_removes_the_account_from_the_chooser() {
 
 #[test]
 #[ignore = "requires PostgreSQL — run: cargo test -p ferriskey-api --test account_chooser_test -- --ignored"]
-fn logging_out_with_an_id_token_hint_keeps_the_cookie_account_in_the_chooser() {
+fn an_id_token_hint_for_another_account_leaves_the_chooser_unchanged() {
     rt().block_on(async {
         let (app, _shared) = chooser_app().await;
         let f = alice_then_bob(app).await;
@@ -719,7 +729,8 @@ fn logging_out_with_an_id_token_hint_keeps_the_cookie_account_in_the_chooser() {
             .add_header("Cookie", f.browser.cookies(None))
             .form(&json!({ "id_token_hint": id_token }))
             .await;
-        assert_eq!(logout.status_code(), 204, "{}", logout.text());
+        assert_eq!(logout.status_code(), 200, "{}", logout.text());
+        assert!(logout.maybe_header("set-cookie").is_none());
 
         let response = list(&f.server, app, &app.realm, &f.client, &f.browser, None).await;
         let entries = entries(&response);

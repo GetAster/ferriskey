@@ -719,7 +719,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires PostgreSQL"]
-    fn logout_without_a_hint_ends_the_session_of_the_sso_cookie() {
+    fn logout_without_a_hint_waits_for_same_origin_confirmation() {
         rt().block_on(async {
             let app = app();
             let server = app.server();
@@ -745,8 +745,67 @@ mod tests {
                 .json();
             let refresh_token = issued["refresh_token"].as_str().expect("refresh_token");
 
-            let logout = server.get(&app.oidc("logout")).add_cookie(sso).await;
-            assert_eq!(logout.status_code(), 204, "{}", logout.text());
+            let access_token = issued["access_token"].as_str().expect("access_token");
+            let logout_path = app.oidc("logout");
+            let bad_hint = server
+                .get(&logout_path)
+                .add_cookie(sso.clone())
+                .add_query_param("id_token_hint", "invalid")
+                .await;
+            assert!(
+                bad_hint.status_code().is_client_error(),
+                "{}",
+                bad_hint.text()
+            );
+            assert!(bad_hint.maybe_header("set-cookie").is_none());
+            assert_eq!(
+                introspect(&server, app, &client, access_token).await["active"],
+                true
+            );
+
+            let prompt = server.get(&logout_path).add_cookie(sso.clone()).await;
+            assert_eq!(prompt.status_code(), 200, "{}", prompt.text());
+            assert!(prompt.maybe_header("set-cookie").is_none());
+            assert_eq!(prompt.header("cache-control"), "no-store");
+            assert!(prompt.text().contains("Sign out"));
+
+            let unconfirmed = server
+                .post(&logout_path)
+                .add_cookie(sso.clone())
+                .form(&[("client_id", client.client_id.as_str())])
+                .await;
+            assert_eq!(unconfirmed.status_code(), 200, "{}", unconfirmed.text());
+            assert!(unconfirmed.maybe_header("set-cookie").is_none());
+
+            let confirmation = logout_confirmation(&prompt);
+            let missing_origin = server
+                .post(&logout_path)
+                .add_cookie(sso.clone())
+                .form(&[("confirmation", confirmation.as_str())])
+                .await;
+            assert_eq!(
+                missing_origin.status_code(),
+                403,
+                "{}",
+                missing_origin.text()
+            );
+            let refused = server
+                .post(&logout_path)
+                .add_cookie(sso.clone())
+                .add_header("origin", "https://other.example")
+                .form(&[("confirmation", confirmation.as_str())])
+                .await;
+            assert_eq!(refused.status_code(), 403, "{}", refused.text());
+            assert!(refused.maybe_header("set-cookie").is_none());
+            assert_eq!(
+                introspect(&server, app, &client, access_token).await["active"],
+                true
+            );
+
+            let logout = confirm_logout(&server, &logout_path, sso, &confirmation).await;
+            assert_eq!(logout.status_code(), 200, "{}", logout.text());
+            assert!(logout.text().contains("You’re signed out"));
+            assert!(logout.maybe_cookie("FERRISKEY_SSO").is_some());
 
             let refreshed = refresh(
                 &server,
@@ -762,12 +821,15 @@ mod tests {
 
     #[test]
     #[ignore = "requires PostgreSQL"]
-    fn logout_with_a_hint_naming_a_gone_session_ends_the_session_of_the_sso_cookie() {
+    fn logout_with_a_hint_naming_a_gone_session_requires_confirmation() {
         rt().block_on(async {
             let app = app();
             let server = app.server();
             let client = app.client(ClientSpec::confidential()).await;
             let user = app.user(&server, PASSWORD).await;
+            const SIGNED_OUT: &str = "https://app.example/out";
+            const STATE: &str = "space & < \"quote\"";
+            app.add_post_logout_redirect_uri(&client, SIGNED_OUT).await;
 
             let mut logins = Vec::new();
             for _ in 0..2 {
@@ -806,12 +868,37 @@ mod tests {
             .await
             .expect("delete the hinted session");
 
-            let logout = server
+            let prompt = server
                 .get(&app.oidc("logout"))
                 .add_cookie(sso.clone())
                 .add_query_param("id_token_hint", id_token_hint)
+                .add_query_param("post_logout_redirect_uri", SIGNED_OUT)
+                .add_query_param("state", STATE)
                 .await;
-            assert_eq!(logout.status_code(), 204, "{}", logout.text());
+            assert_eq!(prompt.status_code(), 200, "{}", prompt.text());
+            assert!(prompt.maybe_header("set-cookie").is_none());
+            assert_eq!(
+                introspect(
+                    &server,
+                    app,
+                    &client,
+                    live_tokens["access_token"].as_str().unwrap()
+                )
+                .await["active"],
+                true
+            );
+            let logout = confirm_logout(
+                &server,
+                &app.oidc("logout"),
+                sso.clone(),
+                &logout_confirmation(&prompt),
+            )
+            .await;
+            assert_eq!(logout.status_code(), 303, "{}", logout.text());
+            let location = logout.header("location");
+            let location = location.to_str().expect("redirect location");
+            assert!(location.starts_with(SIGNED_OUT));
+            assert_eq!(query_param(location, "state").as_deref(), Some(STATE));
 
             let refreshed = refresh(
                 &server,
@@ -822,6 +909,64 @@ mod tests {
             )
             .await;
             assert_eq!(refreshed.status_code(), 400, "{}", refreshed.text());
+        });
+    }
+
+    fn logout_confirmation(response: &axum_test::TestResponse) -> String {
+        response
+            .text()
+            .split_once("name=\"confirmation\" value=\"")
+            .expect("confirmation form input")
+            .1
+            .split_once('"')
+            .expect("end of form value")
+            .0
+            .replace("&amp;", "&")
+    }
+
+    async fn confirm_logout(
+        server: &axum_test::TestServer,
+        path: &str,
+        sso: axum_extra::extract::cookie::Cookie<'static>,
+        confirmation: &str,
+    ) -> axum_test::TestResponse {
+        server
+            .post(path)
+            .add_cookie(sso)
+            .add_header("origin", "http://localhost")
+            .form(&[("confirmation", confirmation)])
+            .await
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn rejected_logout_preserves_the_hinted_session() {
+        rt().block_on(async {
+            let app = app();
+            let server = app.server();
+            let client = app.client(ClientSpec::confidential()).await;
+            let issued = tokens(app, &client, &[]).await;
+            let access_token = issued["access_token"].as_str().expect("access_token");
+            let id_token = issued["id_token"].as_str().expect("id_token");
+            let rejected = server
+                .get(&app.oidc("logout"))
+                .add_query_param("id_token_hint", id_token)
+                .add_query_param(
+                    "post_logout_redirect_uri",
+                    "https://unregistered.example/signed-out",
+                )
+                .await;
+            assert!(
+                rejected.status_code().is_client_error(),
+                "{}",
+                rejected.text()
+            );
+            assert!(rejected.maybe_header("location").is_none());
+            assert!(rejected.maybe_header("set-cookie").is_none());
+            assert_eq!(
+                introspect(&server, app, &client, access_token).await["active"],
+                true
+            );
         });
     }
 

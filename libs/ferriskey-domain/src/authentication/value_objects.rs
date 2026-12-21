@@ -305,11 +305,15 @@ pub struct EndSessionInput {
     pub state: Option<String>,
     pub client_id: Option<String>,
     pub sso_cookie: Option<String>,
+    pub confirmed: bool,
 }
 
-pub struct EndSessionOutput {
-    pub redirect_uri: Option<String>,
-    pub ended_session_id: Option<Uuid>,
+pub enum EndSessionOutput {
+    ConfirmationRequired,
+    Complete {
+        redirect_uri: Option<String>,
+        ended_session_id: Option<Uuid>,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Default)]

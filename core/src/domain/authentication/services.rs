@@ -5855,7 +5855,9 @@ where
         )
         .map_err(|_| CoreError::InvalidToken)?;
 
-        if token_data.claims.iss != expected_issuer {
+        if token_data.claims.iss != expected_issuer
+            || !matches!(token_data.claims.typ, ClaimsTyp::Id)
+        {
             return Err(CoreError::InvalidToken);
         }
 
@@ -7273,21 +7275,10 @@ where
         let scope = RealmScope::resolve(self.realm_repository.as_ref(), &input.realm_name).await?;
 
         let id_token_claims = if let Some(id_token_hint) = input.id_token_hint.as_deref() {
-            match self
-                .verify_id_token_hint(id_token_hint, scope.id(), &input.expected_issuer)
-                .await
-            {
-                Ok(claims) => Some(claims),
-                Err(e) if input.post_logout_redirect_uri.is_none() => {
-                    // Keep logout robust for local-session logout when a stale/invalid id_token_hint is sent.
-                    tracing::warn!(
-                        "Ignoring invalid id_token_hint for non-redirect logout: {:?}",
-                        e
-                    );
-                    None
-                }
-                Err(e) => return Err(e),
-            }
+            Some(
+                self.verify_id_token_hint(id_token_hint, scope.id(), &input.expected_issuer)
+                    .await?,
+            )
         } else {
             None
         };
@@ -7315,52 +7306,8 @@ where
             return Err(CoreError::InvalidRequest);
         }
 
-        let hinted_session = match id_token_claims.as_ref().and_then(|claims| {
-            claims
-                .sid
-                .as_deref()
-                .and_then(|sid| Uuid::parse_str(sid).ok())
-                .map(|session_id| (session_id, claims.sub))
-        }) {
-            Some((session_id, user_id)) => self
-                .user_session_repository
-                .find_by_id(session_id)
-                .await
-                .map_err(|e| {
-                    warn!(session_id = %session_id, error = ?e, "Failed to load the session a logout names");
-                    CoreError::InternalServerError
-                })?
-                .in_realm(&scope)?
-                .map(|session| (session, user_id)),
-            None => None,
-        };
-
-        let mut ended_session_id = None;
-
-        if let Some((session, user_id)) = hinted_session {
-            self.revoke_session_cascade(&session, scope.id(), user_id)
-                .await?;
-            ended_session_id = Some(session.get().id);
-        } else if let Some(cookie) = input.sso_cookie.as_deref() {
-            let session = self
-                .user_session_repository
-                .find_by_sso_token_hash(&sso_token_hash(cookie))
-                .await
-                .map_err(|e| {
-                    warn!(error = ?e, "Failed to load the session an SSO cookie names");
-                    CoreError::InternalServerError
-                })?
-                .in_realm(&scope)?;
-
-            if let Some(session) = session {
-                let user_id = session.get().user_id;
-                self.revoke_session_cascade(&session, scope.id(), user_id)
-                    .await?;
-                ended_session_id = Some(session.get().id);
-            }
-        }
-
-        if let Some(post_logout_redirect_uri) = input.post_logout_redirect_uri {
+        // Validate the redirect before any session or token can be revoked.
+        let redirect_uri = if let Some(post_logout_redirect_uri) = input.post_logout_redirect_uri {
             let resolved_client_id = input
                 .client_id
                 .or(token_client_id)
@@ -7378,9 +7325,12 @@ where
                 .get_enabled_by_client_id(client.id)
                 .await?;
 
-            if !enabled_redirect_uris
-                .iter()
-                .any(|uri| uri.value == post_logout_redirect_uri)
+            if post_logout_redirect_uri
+                .bytes()
+                .any(|byte| byte.is_ascii_control())
+                || !enabled_redirect_uris
+                    .iter()
+                    .any(|uri| uri.value == post_logout_redirect_uri)
             {
                 warn!(
                     "Logout rejected: post_logout_redirect_uri is not registered for client (client_id={}, uri={}, registered_enabled_count={})",
@@ -7391,17 +7341,56 @@ where
                 return Err(CoreError::InvalidRedirectUri);
             }
 
-            return Ok(EndSessionOutput {
-                redirect_uri: Some(Self::append_state_to_redirect_uri(
-                    &post_logout_redirect_uri,
-                    input.state.as_deref(),
-                )),
-                ended_session_id,
-            });
+            Some(Self::append_state_to_redirect_uri(
+                &post_logout_redirect_uri,
+                input.state.as_deref(),
+            ))
+        } else {
+            None
+        };
+
+        let hinted_session = id_token_claims.as_ref().and_then(|claims| {
+            let session_id = Uuid::parse_str(claims.sid.as_deref()?).ok()?;
+            Some((session_id, claims.sub))
+        });
+
+        // With a browser cookie, the browser's session is the one the user can
+        // confirm. A request without a cookie can still end a matching RP session.
+        let session = if let Some(cookie) = input.sso_cookie.as_deref() {
+            self.user_session_repository
+                .find_by_sso_token_hash(&sso_token_hash(cookie))
+                .await
+        } else if let Some((session_id, _)) = hinted_session {
+            self.user_session_repository.find_by_id(session_id).await
+        } else {
+            Ok(None)
+        }
+        .map_err(|error| {
+            warn!(?error, "Failed to load the session for logout");
+            CoreError::InternalServerError
+        })?
+        .in_realm(&scope)?;
+
+        let hint_matches_session = session.as_ref().is_some_and(|session| {
+            let session = session.get();
+            !session.is_expired() && hinted_session == Some((session.id, session.user_id))
+        });
+        if !hint_matches_session && !input.confirmed {
+            return Ok(EndSessionOutput::ConfirmationRequired);
         }
 
-        Ok(EndSessionOutput {
-            redirect_uri: None,
+        let ended_session_id = if let Some(session) =
+            session.filter(|_| hint_matches_session || input.sso_cookie.is_some())
+        {
+            self.revoke_session_cascade(&session, scope.id(), session.get().user_id)
+                .await?;
+            Some(session.get().id)
+        } else {
+            None
+        };
+
+        Ok(EndSessionOutput::Complete {
+            redirect_uri,
             ended_session_id,
         })
     }

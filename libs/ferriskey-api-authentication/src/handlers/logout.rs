@@ -1,16 +1,17 @@
 use axum::{
     Form,
     extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header::SET_COOKIE},
-    response::{IntoResponse, Redirect},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{Html, IntoResponse, Redirect, Response},
 };
 use axum_cookie::CookieManager;
 use axum_extra::extract::cookie::{Cookie, SameSite};
 use ferriskey_core::domain::authentication::{
     ports::{AccountSelectionService, AuthService},
-    value_objects::EndSessionInput,
+    value_objects::{EndSessionInput, EndSessionOutput},
 };
 use ferriskey_core::domain::common::entities::app_errors::CoreError;
+use serde::Deserialize;
 use tracing::warn;
 use validator::Validate;
 
@@ -24,6 +25,58 @@ use ferriskey_api_core::{api_entities::api_error::ApiError, app_state::AppState}
 
 const AUTH_SESSION_COOKIE: &str = "FERRISKEY_SESSION";
 const IDENTITY_COOKIE: &str = "FERRISKEY_IDENTITY";
+
+#[derive(Deserialize)]
+pub struct LogoutForm {
+    #[serde(flatten)]
+    request: LogoutRequestValidator,
+    confirmation: Option<String>,
+}
+
+fn confirmation_page(payload: &LogoutRequestValidator) -> Result<Response, ApiError> {
+    // URL encoding preserves the RP's state through the browser's form
+    // serialization and leaves only ampersands to escape in the attribute.
+    let request = serde_urlencoded::to_string(payload)
+        .map_err(|_| ApiError::InternalServerError("Could not encode the logout request".into()))?
+        .replace('&', "&amp;");
+    Ok(logout_page(
+        "Sign out",
+        &format!(
+            r#"<h1>Sign out of this browser?</h1>
+<p>Close this page to stay signed in.</p>
+<form method="post" action="logout">
+<input type="hidden" name="confirmation" value="{request}">
+<button type="submit">Sign out</button>
+</form>"#
+        ),
+    ))
+}
+
+fn logout_page(title: &str, body: &str) -> Response {
+    let page = format!(
+        r#"<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title></head>
+<body><main>{body}</main></body>
+</html>"#
+    );
+
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            // Some browsers apply form-action to redirects after a form POST.
+            // The form's action is fixed and its redirect is validated separately.
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+            ),
+            (header::REFERRER_POLICY, "same-origin"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
+        Html(page),
+    )
+        .into_response()
+}
 
 #[utoipa::path(
     post,
@@ -61,9 +114,9 @@ fn clear_session_cookies_headers(base_url: &str) -> Result<HeaderMap, ApiError> 
         .map_err(|_| ApiError::InternalServerError("Invalid cookie header".into()))?;
 
     let mut headers = HeaderMap::new();
-    headers.append(SET_COOKIE, clear_session_cookie_value);
-    headers.append(SET_COOKIE, clear_identity_cookie_value);
-    headers.append(SET_COOKIE, crate::sso_cookie::clear(is_secure)?);
+    headers.append(header::SET_COOKIE, clear_session_cookie_value);
+    headers.append(header::SET_COOKIE, clear_identity_cookie_value);
+    headers.append(header::SET_COOKIE, crate::sso_cookie::clear(is_secure)?);
 
     Ok(headers)
 }
@@ -74,7 +127,8 @@ async fn handle_logout_request(
     base_url: String,
     cookie: CookieManager,
     payload: LogoutRequestValidator,
-) -> Result<impl IntoResponse, ApiError> {
+    confirmed: bool,
+) -> Result<Response, ApiError> {
     payload.validate()?;
 
     let sso_cookie = cookie
@@ -95,20 +149,30 @@ async fn handle_logout_request(
         realm_name
     );
 
+    let clear_browser_cookies = confirmed || sso_cookie.is_some();
     let end_session = state
         .service
         .end_session(EndSessionInput {
             realm_name,
             expected_issuer,
-            id_token_hint: payload.id_token_hint,
-            post_logout_redirect_uri: payload.post_logout_redirect_uri,
-            state: payload.state,
-            client_id: payload.client_id,
+            id_token_hint: payload.id_token_hint.clone(),
+            post_logout_redirect_uri: payload.post_logout_redirect_uri.clone(),
+            state: payload.state.clone(),
+            client_id: payload.client_id.clone(),
             sso_cookie,
+            confirmed,
         })
         .await?;
 
-    if let (Some(session_id), Some(_)) = (end_session.ended_session_id, &device_token)
+    let EndSessionOutput::Complete {
+        redirect_uri,
+        ended_session_id,
+    } = end_session
+    else {
+        return confirmation_page(&payload);
+    };
+
+    if let (Some(session_id), Some(_)) = (ended_session_id, &device_token)
         && let Err(e) = state
             .service
             .detach_account(detach_realm, device_token, session_id)
@@ -118,19 +182,20 @@ async fn handle_logout_request(
         warn!(session_id = %session_id, error = %e, "Failed to detach the logged-out session from the device");
     }
 
-    let headers = clear_session_cookies_headers(&base_url)?;
-
-    if let Some(redirect_uri) = end_session.redirect_uri {
-        let mut response = Redirect::temporary(&redirect_uri).into_response();
-
-        for cookie in headers.get_all(SET_COOKIE).iter() {
-            response.headers_mut().append(SET_COOKIE, cookie.clone());
-        }
-
-        return Ok(response);
+    let mut response = match redirect_uri {
+        Some(uri) if confirmed => Redirect::to(&uri).into_response(),
+        Some(uri) => Redirect::temporary(&uri).into_response(),
+        None if confirmed => logout_page("Signed out", "<h1>You’re signed out</h1>"),
+        None => StatusCode::NO_CONTENT.into_response(),
+    };
+    // A cross-site POST may omit the browser's Lax cookies. A token-only
+    // logout can revoke the RP session without clearing unrelated cookies.
+    if clear_browser_cookies {
+        response
+            .headers_mut()
+            .extend(clear_session_cookies_headers(&base_url)?);
     }
-
-    Ok((StatusCode::NO_CONTENT, headers).into_response())
+    Ok(response)
 }
 
 #[utoipa::path(
@@ -144,6 +209,7 @@ async fn handle_logout_request(
       LogoutRequestValidator
     ),
     responses(
+        (status = 200, description = "Browser logout confirmation", content_type = "text/html"),
         (status = 204, description = "Session cookies cleared"),
         (status = 307, description = "Redirect to post_logout_redirect_uri")
     )
@@ -155,7 +221,7 @@ pub async fn logout_get(
     cookie: CookieManager,
     Query(payload): Query<LogoutRequestValidator>,
 ) -> Result<impl IntoResponse, ApiError> {
-    handle_logout_request(state, realm_name, base_url, cookie, payload).await
+    handle_logout_request(state, realm_name, base_url, cookie, payload, false).await
 }
 
 #[utoipa::path(
@@ -169,7 +235,9 @@ pub async fn logout_get(
       ("realm_name" = String, Path, description = "Realm name")
     ),
     responses(
+        (status = 200, description = "Browser logout confirmation or completion", content_type = "text/html"),
         (status = 204, description = "Session cookies cleared"),
+        (status = 303, description = "Redirect after browser confirmation"),
         (status = 307, description = "Redirect to post_logout_redirect_uri")
     )
 )]
@@ -177,8 +245,29 @@ pub async fn logout_post(
     Path(realm_name): Path<String>,
     State(state): State<AppState>,
     FullUrl(_, base_url): FullUrl,
+    headers: HeaderMap,
     cookie: CookieManager,
-    Form(payload): Form<LogoutRequestValidator>,
+    Form(form): Form<LogoutForm>,
 ) -> Result<impl IntoResponse, ApiError> {
-    handle_logout_request(state, realm_name, base_url, cookie, payload).await
+    let Some(confirmation) = form.confirmation else {
+        return handle_logout_request(state, realm_name, base_url, cookie, form.request, false)
+            .await;
+    };
+
+    // Only the same-origin confirmation page may submit a logout without a
+    // matching hint. Ordinary RP-initiated POSTs may originate outside the OP.
+    let origin = url::Url::parse(&base_url)
+        .map_err(|_| ApiError::InternalServerError("Invalid logout origin".into()))?
+        .origin()
+        .ascii_serialization();
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    if !origins.next().is_some_and(|value| value == origin.as_str()) || origins.next().is_some() {
+        return Err(ApiError::Forbidden(
+            "Logout confirmation requires the same origin".into(),
+        ));
+    }
+
+    let payload = serde_urlencoded::from_str(&confirmation)
+        .map_err(|_| ApiError::BadRequest("Invalid logout confirmation".into()))?;
+    handle_logout_request(state, realm_name, base_url, cookie, payload, true).await
 }
