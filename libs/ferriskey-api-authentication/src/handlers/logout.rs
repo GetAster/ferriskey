@@ -149,7 +149,7 @@ async fn handle_logout_request(
         realm_name
     );
 
-    let clear_browser_cookies = confirmed || sso_cookie.is_some();
+    let has_sso_cookie = sso_cookie.is_some();
     let end_session = state
         .service
         .end_session(EndSessionInput {
@@ -188,9 +188,9 @@ async fn handle_logout_request(
         None if confirmed => logout_page("Signed out", "<h1>You’re signed out</h1>"),
         None => StatusCode::NO_CONTENT.into_response(),
     };
-    // A cross-site POST may omit the browser's Lax cookies. A token-only
-    // logout can revoke the RP session without clearing unrelated cookies.
-    if clear_browser_cookies {
+    // Keep cookies intact for an already-ended logout or a token-only request.
+    // A cross-site POST may omit the browser's Lax SSO cookie.
+    if confirmed || (has_sso_cookie && ended_session_id.is_some()) {
         response
             .headers_mut()
             .extend(clear_session_cookies_headers(&base_url)?);

@@ -821,7 +821,153 @@ mod tests {
 
     #[test]
     #[ignore = "requires PostgreSQL"]
-    fn logout_with_a_hint_naming_a_gone_session_requires_confirmation() {
+    fn logout_with_a_deleted_hinted_session_redirects_without_a_live_browser_session() {
+        rt().block_on(async {
+            let app = app();
+            let server = app.server();
+            let client = app.client(ClientSpec::confidential()).await;
+            let user = app.user(&server, PASSWORD).await;
+            let (sso, issued) = browser_login_tokens(&server, app, &client, &user).await;
+            let hint = issued["id_token"].as_str().expect("id_token");
+            let access_token = issued["access_token"].as_str().expect("access_token");
+            let path = app.oidc("logout");
+            let callback = "https://app.example/out";
+            app.add_post_logout_redirect_uri(&client, callback).await;
+
+            let first_logout = server
+                .get(&path)
+                .add_cookie(sso.clone())
+                .add_query_param("id_token_hint", hint)
+                .await;
+            assert_eq!(first_logout.status_code(), 204, "{}", first_logout.text());
+            assert_eq!(
+                introspect(&server, app, &client, access_token).await["active"],
+                false
+            );
+
+            for cookie in [None, Some(sso)] {
+                let request = server
+                    .get(&path)
+                    .add_query_param("id_token_hint", hint)
+                    .add_query_param("client_id", &client.client_id)
+                    .add_query_param("post_logout_redirect_uri", callback)
+                    .add_query_param("state", "already signed out");
+                let response = match cookie {
+                    Some(cookie) => request.add_cookie(cookie).await,
+                    None => request.await,
+                };
+                assert_eq!(response.status_code(), 307);
+                assert!(response.maybe_header("set-cookie").is_none());
+                let location = response.header("location");
+                let location = location.to_str().expect("redirect location");
+                assert!(location.starts_with(callback), "{location}");
+                assert_eq!(
+                    query_param(location, "state").as_deref(),
+                    Some("already signed out")
+                );
+            }
+
+            let refused = server
+                .get(&path)
+                .add_query_param("id_token_hint", hint)
+                .add_query_param("client_id", &client.client_id)
+                .add_query_param(
+                    "post_logout_redirect_uri",
+                    "https://unregistered.example/out",
+                )
+                .await;
+            assert!(refused.status_code().is_client_error());
+            assert!(refused.maybe_header("location").is_none());
+            assert!(refused.maybe_header("set-cookie").is_none());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn logout_with_an_expired_hinted_session_redirects_without_mutating_the_session() {
+        rt().block_on(async {
+            let app = app();
+            let server = app.server();
+            let client = app.client(ClientSpec::confidential()).await;
+            let user = app.user(&server, PASSWORD).await;
+            let (sso, issued) = browser_login_tokens(&server, app, &client, &user).await;
+            let hint = issued["id_token"].as_str().expect("id_token");
+            let callback = "https://app.example/out";
+            app.add_post_logout_redirect_uri(&client, callback).await;
+
+            let stale_cookie = axum_extra::extract::cookie::Cookie::new("FERRISKEY_SSO", "stale");
+            let prompt = server
+                .get(&app.oidc("logout"))
+                .add_cookie(stale_cookie)
+                .add_query_param("id_token_hint", hint)
+                .add_query_param("client_id", &client.client_id)
+                .add_query_param("post_logout_redirect_uri", callback)
+                .await;
+            assert_eq!(prompt.status_code(), 200);
+            assert!(prompt.text().contains("Sign out of this browser?"));
+            assert!(prompt.maybe_header("set-cookie").is_none());
+
+            let claims = crate::common::decode_unverified(hint);
+            let session_id: uuid::Uuid = claims["sid"]
+                .as_str()
+                .expect("sid")
+                .parse()
+                .expect("session id");
+            let sso_token_hash = sqlx::query_scalar::<_, Option<String>>(
+                "UPDATE user_sessions SET expires_at = now() - interval '1 minute' \
+                 WHERE id = $1 RETURNING sso_token_hash",
+            )
+            .bind(session_id)
+            .fetch_one(&app.pool)
+            .await
+            .expect("expire the hinted session");
+            assert!(sso_token_hash.is_some());
+
+            let response = server
+                .get(&app.oidc("logout"))
+                .add_cookie(sso)
+                .add_query_param("id_token_hint", hint)
+                .add_query_param("client_id", &client.client_id)
+                .add_query_param("post_logout_redirect_uri", callback)
+                .await;
+            assert_eq!(response.status_code(), 307);
+            assert_eq!(response.header("location"), callback);
+            assert!(response.maybe_header("set-cookie").is_none());
+            let remaining_sso_token_hash = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT sso_token_hash FROM user_sessions WHERE id = $1",
+            )
+            .bind(session_id)
+            .fetch_one(&app.pool)
+            .await
+            .expect("the expired session row is still present");
+            assert_eq!(remaining_sso_token_hash, sso_token_hash);
+        });
+    }
+
+    async fn browser_login_tokens(
+        server: &axum_test::TestServer,
+        app: &TestApp,
+        client: &SeededClient,
+        user: &crate::common::SeededUser,
+    ) -> (axum_extra::extract::cookie::Cookie<'static>, Value) {
+        let authorized = authorize(server, app, &client.client_id, &[]).await;
+        let login = server
+            .post(&app.path("/login-actions/authenticate"))
+            .add_cookie(authorized.cookie("FERRISKEY_SESSION"))
+            .add_query_param("client_id", &client.client_id)
+            .json(&json!({ "username": user.username, "password": PASSWORD }))
+            .await;
+        assert_eq!(login.status_code(), 200, "{}", login.text());
+        let completed: Value = login.json();
+        let code = query_param(completed["url"].as_str().expect("url"), "code").expect("code");
+        let issued = exchange_code(server, app, client, &code, &[]).await;
+        assert_eq!(issued.status_code(), 200, "{}", issued.text());
+        (login.cookie("FERRISKEY_SSO"), issued.json())
+    }
+
+    #[test]
+    #[ignore = "requires PostgreSQL"]
+    fn logout_with_a_gone_hint_and_a_different_live_browser_session_requires_confirmation() {
         rt().block_on(async {
             let app = app();
             let server = app.server();
@@ -872,6 +1018,7 @@ mod tests {
                 .get(&app.oidc("logout"))
                 .add_cookie(sso.clone())
                 .add_query_param("id_token_hint", id_token_hint)
+                .add_query_param("client_id", &client.client_id)
                 .add_query_param("post_logout_redirect_uri", SIGNED_OUT)
                 .add_query_param("state", STATE)
                 .await;

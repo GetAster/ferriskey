@@ -7354,28 +7354,65 @@ where
             Some((session_id, claims.sub))
         });
 
+        let load_hinted_session = async |session_id| {
+            self.user_session_repository
+                .find_by_id(session_id)
+                .await
+                .map_err(|error| {
+                    warn!(
+                        ?error,
+                        "Failed to load the session named by the logout hint"
+                    );
+                    CoreError::InternalServerError
+                })?
+                .in_realm(&scope)
+        };
+
         // With a browser cookie, the browser's session is the one the user can
         // confirm. A request without a cookie can still end a matching RP session.
         let session = if let Some(cookie) = input.sso_cookie.as_deref() {
             self.user_session_repository
                 .find_by_sso_token_hash(&sso_token_hash(cookie))
                 .await
+                .map_err(|error| {
+                    warn!(?error, "Failed to load the browser session for logout");
+                    CoreError::InternalServerError
+                })?
+                .in_realm(&scope)?
         } else if let Some((session_id, _)) = hinted_session {
-            self.user_session_repository.find_by_id(session_id).await
+            load_hinted_session(session_id).await?
         } else {
-            Ok(None)
-        }
-        .map_err(|error| {
-            warn!(?error, "Failed to load the session for logout");
-            CoreError::InternalServerError
-        })?
-        .in_realm(&scope)?;
+            None
+        };
 
         let hint_matches_session = session.as_ref().is_some_and(|session| {
             let session = session.get();
             !session.is_expired() && hinted_session == Some((session.id, session.user_id))
         });
         if !hint_matches_session && !input.confirmed {
+            // A verified hint and an allowed callback can complete an already
+            // ended logout as long as there is no live browser session.
+            if let Some((session_id, user_id)) = hinted_session
+                && redirect_uri.is_some()
+                && session
+                    .as_ref()
+                    .is_none_or(|session| session.get().is_expired())
+            {
+                let session_by_hint = if input.sso_cookie.is_some() {
+                    load_hinted_session(session_id).await?
+                } else {
+                    session
+                };
+                if session_by_hint.is_none_or(|session| {
+                    let session = session.get();
+                    session.user_id == user_id && session.is_expired()
+                }) {
+                    return Ok(EndSessionOutput::Complete {
+                        redirect_uri,
+                        ended_session_id: None,
+                    });
+                }
+            }
             return Ok(EndSessionOutput::ConfirmationRequired);
         }
 
